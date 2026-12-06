@@ -579,9 +579,9 @@ module sys_bus(
     input  wire        uart_rx_valid,
     input  wire        uart_rx_frame_error,
     input  wire        uart_tx_full,
-    output reg         uart_tx_push,
-    output reg  [7:0]  uart_tx_data,
-    output reg         uart_tx_flush,
+    output wire        uart_tx_push,
+    output wire [7:0]  uart_tx_data,
+    output wire        uart_tx_flush,
     output wire        uart_console_enable,
     // 加载器写数据存储器
     input  wire        ld_we_dmem,
@@ -1734,7 +1734,7 @@ module uart_loader (
     reg        pend_valid;
     reg [2:0]  pend_id;
 
-    // 组合的“本周期请求一条消息”, 在 always 块里用阻塞赋值设置
+    // 组合的本周期消息请求, 在 always 块里用阻塞赋值设置
     reg        msg_req;
     reg [2:0]  msg_req_id;
 
