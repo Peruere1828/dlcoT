@@ -3,9 +3,9 @@
 // loader_tb.v : uart_loader 的自检 testbench
 //
 // 只例化 uart_rx + uart_loader, 用 115200 的比特率从 rx 送入命令.
-// 存储器用简单模型代替: imem 在 posedge 写, dmem 在 negedge 写, 和
-// sys_imem/sys_bus 相同. 加载器在 negedge 改地址/数据/写使能后保持一个
-// 完整周期, 两种存储器都能看到稳定的值.
+// 存储器用简单模型代替: imem 和 dmem 都在 posedge 写, 和 sys_imem/sys_bus
+// 相同. 加载器在 negedge 改地址/数据/写使能后保持一个完整周期, 上升沿
+// 能看到稳定的值.
 //
 // 覆盖: ESC L 进入并拉高 cpu_hold, banner, #I/#D 选择, #C 清零(检查全部
 // 字和写次数), @ 设地址, 8 位十六进制写字, 重复地址覆盖, #R 释放 CPU.
@@ -118,9 +118,6 @@ module loader_tb;
             imem[ld_addr[13:0]] <= ld_data;
             imem_wr = imem_wr + 1;
         end
-    end
-
-    always @(negedge clk) begin
         if (ld_we_dmem) begin
             dmem[ld_addr] <= ld_data;
             dmem_wr = dmem_wr + 1;

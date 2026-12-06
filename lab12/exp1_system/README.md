@@ -298,9 +298,10 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 
 同时确认存储器映射：
 
-- 指令存储器 16K×32 的读写在上升沿，应当映射为 `RAMB36` 的 simple dual-port。如果它被拆成 `RAMD64E`，先检查写端口是不是被改回了下降沿；下降沿写端口 Vivado 不会推断成 Block RAM。
-- 数据存储器 32K×32 是上升沿读、下降沿写，Vivado 实际会实现成 LUTRAM，约占 16384 个 `RAMD64E`。字符显存 4K×8、字模 4K×12 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、512 个。
-- 合计约 18K 个 `RAMD64E`，7A100T 提供 19000 个，余量很小。如果 DRC 还报 `UTLZ-1`，优先把数据存储器改成同步写 BRAM，或者把串口发送 FIFO 从 4096 字节减到 2048/1024 字节；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
+- 指令存储器 16K×32 和数据存储器 32K×32 的读写在上升沿，分别是约 16 和 32 个 `RAMB36` 的 simple dual-port。如果它们被拆成 `RAMD64E`，先检查写端口是不是被改到了下降沿；下降沿写端口 Vivado 不会推断成 Block RAM。
+- 数据存储器的 store 在 negedge 进写缓冲，下一个 posedge 写进 BRAM；同地址的 load 和紧跟的 `sb/sh` 用写缓冲前递，不依赖 BRAM 的 read-during-write 行为。
+- 字符显存 4K×8、字模 4K×12 和串口发送 FIFO 4K×8 走 LUTRAM，分别约 512、768、512 个 `RAMD64E`，合计约 1.8K，远低于 19000。
+- 如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
 
 ## 8. 与 `../PLAN.md` 的差异
 
