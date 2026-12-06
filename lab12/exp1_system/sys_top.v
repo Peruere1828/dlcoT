@@ -8,7 +8,8 @@
 //   main.hex      指令存储器初始化, sw/Makefile 生成
 //   main_d.hex    数据存储器初始化, sw/Makefile 生成
 //   vga_font.txt  256 字符 x 16 行字模, 从 lab11 复制
-// 四个文件都要加入 Vivado 工程, 顶层设为 sys_top, $readmemh 才能找到数据.
+// 这些文件都要加入 Vivado 工程, 顶层设为 sys_top. $readmemh 的默认路径是相对的,
+// Vivado 找不到时用下面的 MAIN_HEX_FILE / MAIN_D_HEX_FILE / FONT_FILE 参数改成绝对路径.
 //
 // 板上操作:
 //   CPU_RESETN 或 BTNC 复位, 复位后屏幕清空并显示提示符
@@ -47,7 +48,17 @@
 
 module sys_top #(
     parameter integer POR_BITS  = 19,   // 上电复位计数位宽, 计数到 2^18 约 2.6ms
-    parameter integer SCAN_BITS = 15    // 数码管扫描分频
+    parameter integer SCAN_BITS = 15,   // 数码管扫描分频
+    // $readmemh 的初始化文件. 默认用相对路径, iverilog 在 exp1_system 目录下运行.
+    // Vivado 在工程目录下综合时找不到相对路径, 可以在综合设置的
+    // Generics/Parameters 里把这三个参数改成绝对路径, 例如
+    //   MAIN_HEX_FILE   = "D:/Code/vivado/lab12/main.hex"
+    //   MAIN_D_HEX_FILE = "D:/Code/vivado/lab12/main_d.hex"
+    //   FONT_FILE       = "D:/Code/vivado/lab12/vga_font.txt"
+    // Verilog 字符串里用正斜杠, 不要用反斜杠.
+    parameter [8*255:0] MAIN_HEX_FILE   = "main.hex",
+    parameter [8*255:0] MAIN_D_HEX_FILE = "main_d.hex",
+    parameter [8*255:0] FONT_FILE       = "vga_font.txt"
 ) (
     input  wire        CLK100MHZ,
     input  wire        CPU_RESETN,
@@ -253,7 +264,7 @@ module sys_top #(
 
     // 指令存储器: 与 CPU 共用 cpu_clk, 上升沿按 PC 读出, 下降沿由 IF/ID 采样.
     // 加载器在下降沿通过独立写端口写入, 不干扰 CPU 的读.
-    sys_imem u_imem (
+    sys_imem #(.INIT_FILE(MAIN_HEX_FILE)) u_imem (
         .clk     (cpu_clk),
         .addr    (imemaddr),
         .dout    (imemdataout),
@@ -301,7 +312,7 @@ module sys_top #(
     wire [11:0] vga_char_addr;
     wire [7:0]  vga_char;
 
-    sys_bus u_bus (
+    sys_bus #(.DMEM_INIT_FILE(MAIN_D_HEX_FILE)) u_bus (
         .clk          (cpu_clk),
         .reset        (sys_reset_cpu_clk),
         .addr         (dmemaddr),
@@ -365,7 +376,7 @@ module sys_top #(
 
     // 字模 ROM: 地址 {ASCII, 行号}, 每行 12 bit, bit0 为最左侧点
     reg [11:0] font_rom [0:4095];
-    initial $readmemh("vga_font.txt", font_rom);
+    initial $readmemh(FONT_FILE, font_rom);
 
     wire [11:0] font_row = font_rom[{vga_char, v_line}];
     wire        font_bit = font_row[pix_col];
@@ -484,7 +495,9 @@ endmodule
 // 上一个下降沿的值, 因此一个 negedge 写一个字, 不会和 CPU 的读冲突.
 // 两个端口都带寄存器, 综合后仍是 block RAM.
 // ----------------------------------------------------------------------
-module sys_imem(
+module sys_imem #(
+    parameter [8*255:0] INIT_FILE = "main.hex"
+) (
     input  wire        clk,
     input  wire [31:0] addr,
     output reg  [31:0] dout,
@@ -498,7 +511,7 @@ module sys_imem(
     (* ram_style = "block" *) reg [31:0] mem [0:IMEM_WORDS-1];
 
     initial begin
-        $readmemh("main.hex", mem);
+        $readmemh(INIT_FILE, mem);
     end
 
     always @(posedge clk)
@@ -550,7 +563,9 @@ endmodule
 // 寄存器写在时钟下降沿, 与 CPU 写数据存储器的时刻一致;
 // 读是组合逻辑, 由 MEM 级的 dmemaddr 直接译码, 下一个下降沿被 WB 采样.
 // ----------------------------------------------------------------------
-module sys_bus(
+module sys_bus #(
+    parameter [8*255:0] DMEM_INIT_FILE = "main_d.hex"
+) (
     input  wire        clk,
     input  wire        reset,
     // CPU 数据总线
@@ -628,7 +643,7 @@ module sys_bus(
     (* ram_style = "block" *) reg [31:0] dmem [0:DMEM_WORDS-1];
 
     initial begin
-        $readmemh("main_d.hex", dmem);
+        $readmemh(DMEM_INIT_FILE, dmem);
     end
 
     wire [14:0] dst_idx = addr[16:2];

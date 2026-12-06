@@ -15,7 +15,37 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `vga_font.txt` | 256 字符 × 16 行字模，从 `lab11/exp1_charterm/vga_font.txt` 复制，即林同学修正过的版本 |
 | `sys_top.xdc` | 引脚约束，引脚全部从仓库根目录 `ref.xdc` 复制，新增 C4/D4/D3/E5 四个串口引脚 |
 
-`main.hex`、`main_d.hex`、`vga_font.txt` 必须作为设计源文件一起加入工程。`$readmemh` 用的是相对路径，Vivado 在工程目录下查找这三个文件。
+`main.hex`、`main_d.hex`、`vga_font.txt` 必须作为设计源文件一起加入工程。`$readmemh` 的路径按 Vivado 的运行目录解析，不是按源文件目录；默认的相对路径在 iverilog 下从 `exp1_system` 运行没问题，在 Vivado 里可能找不到。`sys_top` 有三个字符串参数可以覆盖路径，见 1.1。
+
+### 1.1 Vivado 找不到 hex 文件
+
+`sys_top` 的参数：
+
+| 参数 | 默认值 | 作用 |
+| :--- | :--- | :--- |
+| `MAIN_HEX_FILE` | `main.hex` | 指令存储器初始化 |
+| `MAIN_D_HEX_FILE` | `main_d.hex` | 数据存储器初始化 |
+| `FONT_FILE` | `vga_font.txt` | 字模 ROM 初始化 |
+
+在 Vivado 里把 `sys_top` 设为顶层后，打开 Synthesis Settings 的 Generics/Parameters 页，填上三个参数的绝对路径。Windows 用正斜杠，例如：
+
+```text
+MAIN_HEX_FILE   = D:/Code/vivado/lab12/main.hex
+MAIN_D_HEX_FILE = D:/Code/vivado/lab12/main_d.hex
+FONT_FILE       = D:/Code/vivado/lab12/vga_font.txt
+```
+
+也可以直接在 Tcl Console 里设置：
+
+```tcl
+set_property generic {
+    MAIN_HEX_FILE="D:/Code/vivado/lab12/main.hex"
+    MAIN_D_HEX_FILE="D:/Code/vivado/lab12/main_d.hex"
+    FONT_FILE="D:/Code/vivado/lab12/vga_font.txt"
+} [get_filesets sources_1]
+```
+
+路径换成你工程里三个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
 
 仿真用的 testbench 不需要加入工程：
 
