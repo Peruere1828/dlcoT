@@ -406,6 +406,17 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 按 AGENTS.md 的要求，每个上板子实验都要有自检 testbench，只选代表性用例，不穷举。
 
+目前有六个 testbench，全部在 iverilog 下 `TEST PASSED`：
+
+| testbench | 层次 | 覆盖 |
+| :--- | :--- | :--- |
+| `uart_tb.v` | 模块级 | 115200 位宽与帧格式、发送 FIFO 满与清空、帧错误、背靠背字节、字节到键码 |
+| `loader_tb.v` | 模块级 | `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖、清零写次数 |
+| `sys_mmio_tb.v` | 外设级 | 显存、起始行与光标、dmem 四种位宽、栈顶、LED 与开关、PS/2、FIFO 语义、串口 MMIO |
+| `gfx_tb.v` | 外设级 | 调色板读回、帧缓冲字节写、清屏引擎周期数、2 倍放大、字符叠加 |
+| `sys_uart_tb.v` | 系统级 | 串口上的终端输出、`ESC L` 装载小程序、imem/dmem/`cpu_hold`/PC |
+| `sys_top_tb.v` | 全系统 | 真实 C 程序、PS/2 敲键、扫雷、`gfx test` |
+
 **`sys_mmio_tb.v`（外设级，快）**
 
 - 例化显存、键盘 FIFO、定时器与地址译码模块，用 TB 模拟 CPU 总线。
@@ -426,14 +437,15 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 - 光标检查两项：把光标寄存器里的物理行减去 `top_row` 与当前行比较；等 VGA 扫描到光标格时，`cursor_here` 必须为 1。第二项能抓到"物理行直接和扫描行比较"的错误，滚屏后物理行是 30，屏幕上没有第 30 行，光标就画不出来。
 - 第二阶段复位后单独测命令与 Ctrl 组合键，复位不会清数据段，历史命令要先 `history clear` 才能算准行号。
 - 第三阶段用 `mi` + Tab 补全进入 `mines 7`，按固定种子逐格比对棋盘，覆盖翻开、洪泛、插旗、踩雷、重开、退出。
-- 仿真时间约 65ms，Vivado 里不要用默认 1000ns。
+- 仿真时间约 163ms，Vivado 里不要用默认 1000ns，testbench 内部超时保护 300ms。
 - 先在本机用 iverilog 做语法和行为预检：
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out \
-            sys_top.v rv32ip.v sys_top_tb.v && vvp /tmp/sim.out"
+  bash -lc "RTL='sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v'; \
+            iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && \
+            vvp /tmp/sim.out"
 ```
 
   `$readmemh` 的文件要在工作目录里，仿真前把 `main.hex`、`main_d.hex`、`vga_font.txt` 拷过去。也可以用仓库的 `tools/iv.sh <相对目录> <顶层模块>`，它会挂载整个仓库并用容器里的 iverilog 编译该目录下的 `*.v`。testbench 会写 `*.vcd`，仓库根目录的 `.gitignore` 已经忽略这类文件，跑完可以删掉。
