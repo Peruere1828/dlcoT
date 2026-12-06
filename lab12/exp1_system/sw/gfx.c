@@ -41,11 +41,28 @@ static u32 tri8(u32 x)
     return (x < 128u) ? (x * 2u) : ((255u - x) * 2u);
 }
 
+/* 0~16 是固定颜色, 画图时按序号取, 保证相邻序号颜色一定不同.
+ * 之前整条色带都用三角波生成, 1~8 号几乎同色, 8 条彩条看起来只剩 4 条.
+ */
+static const unsigned short g_pal_fixed[17] = {
+    0x000,                              /* 0  黑 */
+    0xF00, 0x0F0, 0x00F,                /* 1~3 红 绿 蓝 */
+    0xFF0, 0xF0F, 0x0FF,                /* 4~6 黄 品红 青 */
+    0xFFF,                              /* 7  白 */
+    0x888,                              /* 8  中灰 */
+    0x400, 0x040, 0x004,                /* 9~11 暗红 暗绿 暗蓝 */
+    0x666, 0x999, 0xBBB, 0xDDD, 0xFFF   /* 12~16 灰阶, 星星用 */
+};
+
+/* 17 以后是循环彩虹, 三项相位差 120 度, 任意时刻不会三项同时为 0,
+ * 所以这一段的颜色都不会是黑色
+ */
 static u32 pal_of(u32 i)
 {
-    u32 r = tri8(i + 0u) >> 4;
-    u32 g = tri8(i + 85u) >> 4;
-    u32 b = tri8(i + 170u) >> 4;
+    u32 x = ((i - 17u) << 1) & 0xffu;
+    u32 r = tri8(x) >> 4;
+    u32 g = tri8(x + 85u) >> 4;
+    u32 b = tri8(x + 170u) >> 4;
     return (r << 8) | (g << 4) | b;
 }
 
@@ -72,9 +89,10 @@ void gfx_init(void)
 {
     u32 i;
 
-    for (i = 0u; i < 256u; i++)
+    for (i = 0u; i < 17u; i++)
+        gfx_set_pal(i, g_pal_fixed[i]);
+    for (i = 17u; i < 256u; i++)
         gfx_set_pal(i, pal_of(i));
-    gfx_set_pal(0u, 0x000u);        /* 0 号固定为黑色 */
 
     g_on = 1u;
     REG32(GFX_CTRL) = GFX_MODE | GFX_CLEAR;
@@ -230,8 +248,8 @@ void gfx_demo(void)
 
     /* 下半屏: 渐变方块 + 圆 + 斜线 */
     for (y = 160u; y < 240u; y++) {
-        for (x = 0u; x < 160u; x++)
-            FB[(y << 8) + (y << 6) + x] = (unsigned char)(x + y);
+        for (x = 0u; x < 320u; x++)
+            FB[(y << 8) + (y << 6) + x] = (unsigned char)(32u + ((x + y) & 0x7fu));
     }
     gfx_circle(240, 200, 34, 15u);
     gfx_circle(240, 200, 20, 12u);
@@ -264,7 +282,8 @@ void gfx_plasma(void)
                 v = (u32)g_sin[(x + t) & 63u]
                   + (u32)g_sin[(y + (t >> 1) + (x >> 1)) & 63u]
                   + (u32)g_sin[(x + y + (t >> 2)) & 63u];
-                c = v & 0xffu;
+                /* 0 号是黑色, 加 32 偏到彩虹段, 否则会出现移动的黑点 */
+                c = 32u + (v & 0x7fu);
                 *p       = (unsigned char)c;
                 p[1]     = (unsigned char)c;
                 p[320]   = (unsigned char)c;
@@ -277,9 +296,9 @@ void gfx_plasma(void)
 }
 
 /* 星空: 96 颗星下落, 每帧硬件清屏后重画 */
-static unsigned char g_star_x[96];
-static unsigned char g_star_y[96];
-static unsigned char g_star_s[96];
+static unsigned short g_star_x[96];      /* 0~319, 必须 16 位 */
+static unsigned char  g_star_y[96];
+static unsigned char  g_star_s[96];
 
 void gfx_stars(void)
 {
@@ -290,7 +309,7 @@ void gfx_stars(void)
 
     for (i = 0u; i < 96u; i++) {
         r = r * 1103515245u + 12345u;
-        g_star_x[i] = (unsigned char)((r >> 16) % 320u);
+        g_star_x[i] = (unsigned short)((r >> 16) % 320u);
         r = r * 1103515245u + 12345u;
         g_star_y[i] = (unsigned char)((r >> 16) % 240u);
         r = r * 1103515245u + 12345u;
@@ -305,11 +324,11 @@ void gfx_stars(void)
 
         for (i = 0u; i < 96u; i++) {
             gfx_pixel((int)g_star_x[i], (int)g_star_y[i],
-                      (u32)(8u + (g_star_s[i] * 2u)));
+                      (u32)(12u + g_star_s[i]));
             g_star_y[i] = (unsigned char)(g_star_y[i] + g_star_s[i]);
             if (g_star_y[i] >= 240u) {
                 g_star_y[i] = 0u;
-                g_star_x[i] = (unsigned char)((g_star_x[i] + 37u) % 320u);
+                g_star_x[i] = (unsigned short)((g_star_x[i] + 37u) % 320u);
             }
         }
 
@@ -343,7 +362,7 @@ void gfx_cube(void)
         if (gfx_key())
             break;
 
-        t  = millis() >> 2;
+        t  = millis() >> 5;         /* 约 2 秒转一圈 */
         a  = (int)(t & 63u);
         b  = (int)((t >> 1) & 63u);
         sa = (int)g_sin[a & 63] - 64;
@@ -352,16 +371,14 @@ void gfx_cube(void)
         cb = (int)g_sin[(b + 16) & 63] - 64;
 
         for (i = 0; i < 8; i++) {
-            /* 绕 Y 轴 */
-            x1 = ((int)g_cube_v[i][0] * cb - (int)g_cube_v[i][2] * sb) >> 5;
-            z1 = ((int)g_cube_v[i][0] * sb + (int)g_cube_v[i][2] * cb) >> 5;
+            /* 绕 Y 轴, 正弦表按 64 定标, 所以要除以 64 */
+            x1 = ((int)g_cube_v[i][0] * cb - (int)g_cube_v[i][2] * sb) >> 6;
+            z1 = ((int)g_cube_v[i][0] * sb + (int)g_cube_v[i][2] * cb) >> 6;
             /* 绕 X 轴 */
-            y1 = ((int)g_cube_v[i][1] * ca - z1 * sa) >> 5;
-            z1 = ((int)g_cube_v[i][1] * sa + z1 * ca) >> 5;
-            /* 透视投影 */
-            d  = z1 + 160;
-            if (d < 16)
-                d = 16;
+            y1 = ((int)g_cube_v[i][1] * ca - z1 * sa) >> 6;
+            z1 = ((int)g_cube_v[i][1] * sa + z1 * ca) >> 6;
+            /* 透视投影: 深度偏置要大于顶点坐标, 保证分母是正的 */
+            d  = z1 + 240;
             vx[i] = 160 + (x1 * 160) / d;
             vy[i] = 120 + (y1 * 160) / d;
         }
@@ -370,7 +387,7 @@ void gfx_cube(void)
         for (i = 0; i < 12; i++)
             gfx_line(vx[g_cube_e[i][0]], vy[g_cube_e[i][0]],
                      vx[g_cube_e[i][1]], vy[g_cube_e[i][1]],
-                     (u32)(5 + i));
+                     (u32)(32 + i * 6));
         gfx_wait_frame();
     }
 }
@@ -392,15 +409,17 @@ void gfx_mandel(void)
             zr = 0;
             zi = 0;
             k  = 0;
-            for (k = 0; k < 24; k++) {
+            for (k = 0; k < 32; k++) {
                 zr2 = zr * zr;
                 zi2 = zi * zi;
                 if ((zr2 + zi2) > 4194304)
                     break;
+                /* 平方项是 2^20 定标, 要右移 10 位回到 2^10;
+                 * 原来漏了这一步, zr 立刻溢出, 画出来不是分形 */
                 zi = ((zr * zi) >> 9) + ci;
-                zr = zr2 - zi2 + cr;
+                zr = ((zr2 - zi2) >> 10) + cr;
             }
-            c = (k >= 24) ? 0u : (u32)(1 + (k * 9));
+            c = (k >= 32) ? 0u : (u32)(32 + k * 7);
 
             p = FB + (u32)(by * 4) * 320u + (u32)(bx * 4);
             for (py = 0; py < 4; py++) {
