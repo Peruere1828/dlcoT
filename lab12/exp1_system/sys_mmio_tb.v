@@ -36,9 +36,27 @@ module sys_mmio_tb;
     reg  [2:0]  memop = 3'b010;
     wire [31:0] dataout;
 
-    // 显存 VGA 读端口
-    reg  [11:0] vga_addr = 12'd0;
-    wire [7:0]  vga_char;
+    // 字符显存: 总线写口, tb 里用一个简单模型接住, 只验证总线的写选通和读回
+    wire        char_we;
+    wire [11:0] char_waddr;
+    wire [7:0]  char_wdata;
+    wire [7:0]  char_rdata;
+
+    reg [7:0] char_mem [0:4095];
+    integer mi;
+    initial begin
+        for (mi = 0; mi < 4096; mi = mi + 1)
+            char_mem[mi] = 8'h00;
+    end
+    always @(negedge clk)
+        if (char_we)
+            char_mem[char_waddr] <= char_wdata;
+    assign char_rdata = char_mem[char_waddr];
+
+    // 图形写选通
+    wire        gfx_wr_ctrl, gfx_wr_pal, gfx_wr_pix;
+    wire [17:0] gfx_waddr;
+    wire [31:0] gfx_wdata;
 
     // 键盘
     wire        kbd_push;
@@ -77,8 +95,18 @@ module sys_mmio_tb;
         .we       (we),
         .memop    (memop),
         .dataout  (dataout),
-        .vga_addr (vga_addr),
-        .vga_char (vga_char),
+        .char_we      (char_we),
+        .char_waddr   (char_waddr),
+        .char_wdata   (char_wdata),
+        .char_rdata   (char_rdata),
+        .gfx_wr_ctrl  (gfx_wr_ctrl),
+        .gfx_wr_pal   (gfx_wr_pal),
+        .gfx_wr_pix   (gfx_wr_pix),
+        .gfx_waddr    (gfx_waddr),
+        .gfx_wdata    (gfx_wdata),
+        .gfx_ctrl_val (32'b0),
+        .gfx_pal_val  (32'b0),
+        .gfx_status_val(32'b0),
         .kbd_ch   (kbd_ch),
         .kbd_push (kbd_push),
         .kbd_flush(1'b0),
@@ -215,12 +243,8 @@ module sys_mmio_tb;
         bus_read (32'h0020_0006, 3'b100, rd);
         check(rd, 32'h0000_0042, "vga mem read B");
 
-        vga_addr = 12'd5;
-        #10;
-        check({24'b0, vga_char}, 32'h0000_0041, "vga port col 5");
-        vga_addr = 12'd6;
-        #10;
-        check({24'b0, vga_char}, 32'h0000_0042, "vga port col 6");
+        check({24'b0, char_mem[12'd5]}, 32'h0000_0041, "char mem col 5");
+        check({24'b0, char_mem[12'd6]}, 32'h0000_0042, "char mem col 6");
 
         // 相邻字节不能被覆盖
         bus_read (32'h0020_0000, 3'b100, rd);

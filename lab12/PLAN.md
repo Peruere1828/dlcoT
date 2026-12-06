@@ -17,9 +17,11 @@
 | 小游戏 | `mines` 扫雷，9×9 / 10 雷，字符棋盘，方向键 + 回车 + F/R/Q，种子可复现 |
 | `sys_mmio_tb.v` 外设级仿真 | `TEST PASSED`，含 Tab 与 `E0` 扩展键的字节映射、串口 MMIO |
 | `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，以及左右键插入、Tab 补全、历史、滚屏后的光标；加串口后约 83ms |
-| 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；待上板 |
+| 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
+| 代码分层 | `sys_top.v` 拆成 5 个 RTL 文件：顶层、总线、视频、键盘、串口；指令存储器、定时器、数码管留在顶层 |
+| 图形模式 | 已实现：320×240 8 位索引色、2 倍放大、256 项 RGB444 调色板、硬件清屏、字符层叠加；`gfx_tb` 与全系统 `sys_top_tb` 通过，待上板 |
 | 上板验收 | 基本要求已通过（2026-11-24 实测：终端命令、LED、Tab 补全、扫雷）；串口扩展待检查 |
-| 扩展规划 | 已整理到 `EXTEND.md`；当前按用户指定顺序推进：串口控制台与加载器 → 音频 → RV32IM/CSR/图形 → MDIO 自检 → RMII/ARP/ICMP/UDP |
+| 扩展规划 | 已整理到 `EXTEND.md`；当前按用户指定顺序推进：串口控制台与加载器 → 图形（跳过音频）→ RV32IM/CSR → MDIO 自检 → RMII/ARP/ICMP/UDP |
 
 构建清单、编译命令、内存映射、串口终端参数、加载器协议与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节上板结果待补。扩展项按第 7 节顺延。
 
@@ -118,6 +120,10 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 | `0x0060_0000` | 4 B | LED `LED[15:0]` | 写 |
 | `0x0060_0004` | 4 B | 七段数码管调试值，可选 | 写 |
 | `0x0070_0000` 起 | — | 串口调试窗口，可选，见 3.7 | 读写 |
+| `0x00A0_0000` | 4 B | 图形控制：bit0 模式，bit1 清屏，bit[15:8] 调色板地址 | 读写 |
+| `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读写 |
+| `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
+| `0x00B0_0000`–`0x00B1_2BFF` | 76800 B | 图形帧缓冲 320×240，8 位索引色 | 按字节写 |
 
 注意：
 
@@ -132,8 +138,12 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 
 ```
 lab12/exp1_system/
-├── sys_top.v          顶层：CPU 例化、总线译码、显存、键盘、VGA、定时器、数码管
+├── sys_top.v          顶层连线、指令 BRAM、毫秒定时器、数码管
 ├── rv32ip.v           CPU，从 lab10 复制，改 CPU 时两边同步
+├── sys_bus.v          数据存储器、总线译码、键盘 FIFO、外设寄存器
+├── sys_video.v        VGA 时序、字符显存与字模、图形层与调色板
+├── sys_keyboard.v     PS/2 帧接收与扫描码转 ASCII
+├── sys_serial.v       串口收发、字节转键盘码、硬件加载器
 ├── sys_top.xdc        引脚约束，从 ref.xdc 复制
 ├── vga_font.txt       16×9 字模，从 lab11 复制
 ├── main.hex           指令存储器初始化文件，Makefile 生成
@@ -144,7 +154,7 @@ lab12/exp1_system/
 └── README.md          构建文件清单、板上操作、常见问题
 ```
 
-Vivado 里加入 `sys_top.v`、`rv32ip.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sys_top.xdc`，顶层设为 `sys_top`。`main.hex` 和 `main_d.hex` 要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
+Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_keyboard.v`、`sys_serial.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sys_top.xdc`，顶层设为 `sys_top`。`main.hex` 和 `main_d.hex` 要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
 
 `sys_top` 内部再分几个小模块，全部写在 `sys_top.v` 一个文件里，保持构建简单：
 

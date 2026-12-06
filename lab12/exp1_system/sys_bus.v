@@ -1,0 +1,375 @@
+`timescale 1ns / 1ps
+
+// ----------------------------------------------------------------------
+// 数据总线译码与外设寄存器
+//
+// 数据存储器、字符显存、键盘 FIFO、LED/调试寄存器、串口控制寄存器、图形
+// 寄存器都挂在这条总线上. 外设寄存器写在时钟下降沿, 读是组合逻辑, 由
+// MEM 级的 dmemaddr 直接译码, 下一个下降沿被 WB 采样.
+//
+// 字符显存在 sys_video.v 里 (VGA 读端口和字模在一起), 这里只送写口和地址.
+// 图形帧缓冲在 sys_video.v 的 sys_gfx 里, 这里只产生写选通.
+// ----------------------------------------------------------------------
+module sys_bus #(
+    parameter [8*255:0] DMEM_INIT_FILE = "main_d.hex"
+) (
+    input  wire        clk,
+    input  wire        reset,
+    // CPU 数据总线
+    input  wire [31:0] addr,
+    input  wire [31:0] datain,
+    input  wire        we,
+    input  wire [2:0]  memop,
+    output reg  [31:0] dataout,
+    // 字符显存写口
+    output wire        char_we,
+    output wire [11:0] char_waddr,
+    output wire [7:0]  char_wdata,
+    input  wire [7:0]  char_rdata,
+    // 图形写口与读回值
+    output wire        gfx_wr_ctrl,
+    output wire        gfx_wr_pal,
+    output wire        gfx_wr_pix,
+    output wire [17:0] gfx_waddr,
+    output wire [31:0] gfx_wdata,
+    input  wire [31:0] gfx_ctrl_val,
+    input  wire [31:0] gfx_pal_val,
+    input  wire [31:0] gfx_status_val,
+    // 键盘
+    input  wire [7:0]  kbd_ch,
+    input  wire        kbd_push,
+    input  wire        kbd_flush,
+    // 定时器
+    input  wire [31:0] ms_cnt,
+    // 板上 I/O
+    input  wire [15:0] sw,
+    output wire [4:0]  top_row,
+    output wire [11:0] cursor,
+    output wire [15:0] led,
+    output wire [31:0] dbg,
+    // 串口
+    input  wire [7:0]  uart_rx_data,
+    input  wire        uart_rx_valid,
+    input  wire        uart_rx_frame_error,
+    input  wire        uart_tx_full,
+    output wire        uart_tx_push,
+    output wire [7:0]  uart_tx_data,
+    output wire        uart_tx_flush,
+    output wire        uart_console_enable,
+    // 加载器写数据存储器
+    input  wire        ld_we_dmem,
+    input  wire [14:0] ld_addr,
+    input  wire [31:0] ld_data
+);
+
+    localparam [31:0] ADDR_VGA_TOP = 32'h0021_0000,
+                      ADDR_CURSOR  = 32'h0021_0004,
+                      ADDR_KBD_DAT = 32'h0030_0000,
+                      ADDR_KBD_ST  = 32'h0030_0004,
+                      ADDR_KBD_POP = 32'h0030_0008,
+                      ADDR_TIMER   = 32'h0040_0000,
+                      ADDR_SW      = 32'h0050_0000,
+                      ADDR_LED     = 32'h0060_0000,
+                      ADDR_DBG     = 32'h0060_0004,
+                      ADDR_UART_DAT= 32'h0070_0000,
+                      ADDR_UART_ST = 32'h0070_0004,
+                      ADDR_UART_CT = 32'h0070_0008,
+                      ADDR_GFX_CTRL= 32'h00A0_0000,
+                      ADDR_GFX_PAL = 32'h00A0_0004,
+                      ADDR_GFX_ST  = 32'h00A0_0008,
+                      ADDR_FB_BASE = 32'h00B0_0000;
+
+    localparam [31:0] FB_BYTES = 32'd76800;
+
+    // ------------------------------------------------------------------
+    // 设备选择
+    // 0x0020_0000 和 0x0021_0000 的高 12 位相同, 所以显存按 addr[31:16] 区分,
+    // 寄存器再按整字地址精确比较
+    // ------------------------------------------------------------------
+
+    wire sel_dmem = (addr[31:16] == 16'h0010);     // 0x0010_0000 起 64KB
+    wire sel_char = (addr[31:16] == 16'h0020);     // 0x0020_0000 起 4KB
+    wire sel_gfx  = (addr[31:20] == 12'h00A);      // 0x00A0_0000 起 4KB
+    wire sel_fb   = (addr >= ADDR_FB_BASE) &&
+                    (addr < ADDR_FB_BASE + FB_BYTES);
+
+    wire wr_top  = we & (addr == ADDR_VGA_TOP);
+    wire wr_cur  = we & (addr == ADDR_CURSOR);
+    wire wr_led  = we & (addr == ADDR_LED);
+    wire wr_dbg  = we & (addr == ADDR_DBG);
+    wire kbd_pop = we & (addr == ADDR_KBD_POP);
+    wire wr_uart_dat = we & (addr == ADDR_UART_DAT);
+    wire wr_uart_ctl = we & (addr == ADDR_UART_CT);
+
+    assign char_we    = we & sel_char;
+    assign char_waddr = addr[11:0];
+    assign char_wdata = datain[7:0];
+
+    assign gfx_wr_ctrl = we & (addr == ADDR_GFX_CTRL);
+    assign gfx_wr_pal  = we & (addr == ADDR_GFX_PAL);
+    assign gfx_wr_pix  = we & sel_fb;
+    assign gfx_waddr   = addr[17:0];
+    assign gfx_wdata   = datain;
+
+    // 数据存储器: 64KB, 16K 字
+    wire [31:0] dmem_rdata;
+    sys_dmem #(.INIT_FILE(DMEM_INIT_FILE)) u_dmem (
+        .clk     (clk),
+        .addr    (addr),
+        .datain  (datain),
+        .we      (we),
+        .sel     (sel_dmem),
+        .memop   (memop),
+        .rdata   (dmem_rdata),
+        .ld_we   (ld_we_dmem),
+        .ld_addr (ld_addr),
+        .ld_data (ld_data)
+    );
+
+    // ------------------------------------------------------------------
+    // 外设寄存器
+    // ------------------------------------------------------------------
+
+    reg [4:0]  top_row_r;
+    reg [11:0] cursor_r;
+    reg [14:0] led_r;
+    reg [31:0] dbg_r;
+
+    // 键盘 FIFO: 64 项, 容纳串口一次粘贴的一串字符; 队首不出队, 写弹出寄存器才出队
+    localparam integer KFIFO_DEPTH = 64;
+    reg [7:0]  kfifo [0:KFIFO_DEPTH-1];
+    reg [5:0]  kfifo_wptr, kfifo_rptr;
+    reg        kbd_overflow;
+
+    wire kbd_valid = (kfifo_wptr != kfifo_rptr);
+    wire kbd_full  = ((kfifo_wptr + 6'd1) == kfifo_rptr);
+    wire kbd_accept = kbd_push && ~kbd_flush && (~kbd_full | kbd_pop);
+
+    // 串口控制寄存器与粘滞标志
+    reg        uart_en;
+    reg [7:0]  uart_rx_byte;
+    reg        uart_rx_seen;
+    reg        uart_rx_fe_st;
+    reg        uart_tx_push_r;
+    reg [7:0]  uart_tx_data_r;
+    reg        uart_tx_flush_r;
+
+    assign uart_console_enable = uart_en;
+    assign uart_tx_push        = uart_tx_push_r;
+    assign uart_tx_data        = uart_tx_data_r;
+    assign uart_tx_flush       = uart_tx_flush_r;
+
+    initial begin
+        top_row_r    = 5'd0;
+        cursor_r     = 12'd0;
+        led_r        = 15'd0;
+        dbg_r        = 32'd0;
+        kfifo_wptr   = 6'd0;
+        kfifo_rptr   = 6'd0;
+        kbd_overflow = 1'b0;
+        uart_en         = 1'b1;
+        uart_rx_byte    = 8'd0;
+        uart_rx_seen    = 1'b0;
+        uart_rx_fe_st   = 1'b0;
+        uart_tx_push_r  = 1'b0;
+        uart_tx_data_r  = 8'd0;
+        uart_tx_flush_r = 1'b0;
+    end
+
+    always @(negedge clk) begin
+        // 发送脉冲和清空脉冲都是单周期
+        uart_tx_push_r  <= 1'b0;
+        uart_tx_flush_r <= 1'b0;
+
+        if (reset) begin
+            top_row_r    <= 5'd0;
+            cursor_r     <= 12'd0;
+            led_r        <= 15'd0;
+            dbg_r        <= 32'd0;
+            kfifo_wptr   <= 6'd0;
+            kfifo_rptr   <= 6'd0;
+            kbd_overflow <= 1'b0;
+            uart_en         <= 1'b1;
+            uart_rx_byte    <= 8'd0;
+            uart_rx_seen    <= 1'b0;
+            uart_rx_fe_st   <= 1'b0;
+            uart_tx_data_r  <= 8'd0;
+        end else begin
+            if (wr_top) top_row_r <= datain[4:0];
+            if (wr_cur) cursor_r  <= datain[11:0];
+            if (wr_led) led_r     <= datain[14:0];
+            if (wr_dbg) dbg_r     <= datain;
+
+            // 串口数据寄存器: 写低 8 位发送; 读低 8 位是最近收到的原始字节
+            if (wr_uart_dat) begin
+                uart_tx_push_r <= 1'b1;
+                uart_tx_data_r <= datain[7:0];
+            end
+
+            // 控制寄存器 bit0 使能, bit1 清空发送 FIFO, bit2 清粘滞标志
+            if (wr_uart_ctl) begin
+                uart_en <= datain[0];
+                if (datain[1])
+                    uart_tx_flush_r <= 1'b1;
+                if (datain[2]) begin
+                    uart_rx_seen    <= 1'b0;
+                    uart_rx_fe_st   <= 1'b0;
+                    kbd_overflow    <= 1'b0;
+                end
+            end
+
+            // 键盘 FIFO: 加载器拉高 kbd_flush 时清空并暂停写入
+            if (kbd_flush) begin
+                kfifo_wptr   <= 6'd0;
+                kfifo_rptr   <= 6'd0;
+                kbd_overflow <= 1'b0;
+            end else begin
+                if (kbd_accept) begin
+                    kfifo[kfifo_wptr] <= kbd_ch;
+                    kfifo_wptr        <= kfifo_wptr + 6'd1;
+                end
+
+                if (kbd_push && kbd_full && ~kbd_pop)
+                    kbd_overflow <= 1'b1;
+
+                if (kbd_pop && kbd_valid)
+                    kfifo_rptr <= kfifo_rptr + 6'd1;
+            end
+
+            // 接收字节与粘滞标志
+            if (uart_rx_valid) begin
+                uart_rx_byte <= uart_rx_data;
+                uart_rx_seen <= 1'b1;
+            end
+            if (uart_rx_frame_error)
+                uart_rx_fe_st <= 1'b1;
+        end
+    end
+
+    assign top_row = top_row_r;
+    assign cursor  = cursor_r;
+    assign led     = led_r;
+    assign dbg     = dbg_r;
+
+    // ------------------------------------------------------------------
+    // 读数据选择
+    // ------------------------------------------------------------------
+
+    always @(*) begin
+        dataout = 32'b0;
+        if (sel_dmem)
+            dataout = dmem_rdata;
+        else if (sel_char)
+            dataout = {24'b0, char_rdata};
+        else if (sel_gfx) begin
+            case (addr)
+                ADDR_GFX_CTRL: dataout = gfx_ctrl_val;
+                ADDR_GFX_PAL:  dataout = gfx_pal_val;
+                ADDR_GFX_ST:   dataout = gfx_status_val;
+                default:       dataout = 32'b0;
+            endcase
+        end else begin
+            case (addr)
+                ADDR_VGA_TOP: dataout = {27'b0, top_row_r};
+                ADDR_CURSOR:  dataout = {20'b0, cursor_r};
+                ADDR_KBD_DAT: dataout = {24'b0, kfifo[kfifo_rptr]};
+                ADDR_KBD_ST:  dataout = {30'b0, kbd_overflow, kbd_valid};
+                ADDR_TIMER:   dataout = ms_cnt;
+                ADDR_SW:      dataout = {16'b0, sw};
+                ADDR_DBG:     dataout = dbg_r;
+                ADDR_UART_DAT:dataout = {24'b0, uart_rx_byte};
+                ADDR_UART_ST: dataout = {27'b0, uart_rx_seen, uart_rx_fe_st,
+                                         kbd_overflow, uart_tx_full, kbd_valid};
+                ADDR_UART_CT: dataout = {31'b0, uart_en};
+                default:      dataout = 32'b0;
+            endcase
+        end
+    end
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 数据存储器: 64KB, 16K 字
+//
+// 用 LUTRAM (ram_style = distributed) 实现, 上升沿读整字, 下降沿按 memop
+// 拼出新字写回, 支持 sb/sh/sw 的字节和半字写. 加载器通过独立写端口在
+// 下降沿整字写入, 优先于 CPU 的访问.
+//
+// 64KB 约 8K 个 RAMD64E, 加上字符显存、字模和串口 FIFO 仍在 7A100T 的
+// 19000 个以内; 128KB 会超. 若以后要更大容量, 应改成 Block RAM 的
+// simple dual-port 加写缓冲, 而不是继续堆 LUTRAM.
+// ----------------------------------------------------------------------
+module sys_dmem #(
+    parameter [8*255:0] INIT_FILE = "main_d.hex"
+) (
+    input  wire        clk,
+    input  wire [31:0] addr,
+    input  wire [31:0] datain,
+    input  wire        we,
+    input  wire        sel,       // 地址命中数据存储器
+    input  wire [2:0]  memop,
+    output reg  [31:0] rdata,     // 按 memop 取出的字节/半字/整字
+    input  wire        ld_we,
+    input  wire [14:0] ld_addr,
+    input  wire [31:0] ld_data
+);
+
+    localparam integer DMEM_WORDS = 16384;   // 64KB / 4B
+
+    (* ram_style = "distributed" *) reg [31:0] dmem [0:DMEM_WORDS-1];
+
+    initial begin
+        $readmemh(INIT_FILE, dmem);
+    end
+
+    wire [13:0] dst_idx = addr[15:2];
+    wire [1:0]  dst_off = addr[1:0];
+
+    reg [31:0] dmem_rdword;
+    always @(posedge clk)
+        dmem_rdword <= dmem[dst_idx];
+
+    // 按 memop 从整字中取出要读的字节/半字
+    always @(*) begin
+        case (memop)
+            3'b001:  rdata = dst_off[1] ? {{16{dmem_rdword[31]}}, dmem_rdword[31:16]}
+                                        : {{16{dmem_rdword[15]}}, dmem_rdword[15:0]};
+            3'b101:  rdata = dst_off[1] ? {16'b0, dmem_rdword[31:16]}
+                                        : {16'b0, dmem_rdword[15:0]};
+            3'b000:  rdata = (dst_off == 2'd0) ? {{24{dmem_rdword[7]}},  dmem_rdword[7:0]}
+                            : (dst_off == 2'd1) ? {{24{dmem_rdword[15]}}, dmem_rdword[15:8]}
+                            : (dst_off == 2'd2) ? {{24{dmem_rdword[23]}}, dmem_rdword[23:16]}
+                                                : {{24{dmem_rdword[31]}}, dmem_rdword[31:24]};
+            3'b100:  rdata = (dst_off == 2'd0) ? {24'b0, dmem_rdword[7:0]}
+                            : (dst_off == 2'd1) ? {24'b0, dmem_rdword[15:8]}
+                            : (dst_off == 2'd2) ? {24'b0, dmem_rdword[23:16]}
+                                                : {24'b0, dmem_rdword[31:24]};
+            default: rdata = dmem_rdword;
+        endcase
+    end
+
+    // 把新数据拼进整字
+    reg [31:0] dmem_wdata;
+    always @(*) begin
+        case (memop)
+            3'b001, 3'b101:
+                dmem_wdata = dst_off[1] ? {datain[15:0], dmem_rdword[15:0]}
+                                        : {dmem_rdword[31:16], datain[15:0]};
+            3'b000, 3'b100:
+                dmem_wdata = (dst_off == 2'd0) ? {dmem_rdword[31:8],  datain[7:0]}
+                           : (dst_off == 2'd1) ? {dmem_rdword[31:16], datain[7:0], dmem_rdword[7:0]}
+                           : (dst_off == 2'd2) ? {dmem_rdword[31:24], datain[7:0], dmem_rdword[15:0]}
+                                               : {datain[7:0], dmem_rdword[23:0]};
+            default: dmem_wdata = datain;
+        endcase
+    end
+
+    // 加载器写端口优先; CPU 的 sb/sh/sw 读改写照旧
+    always @(negedge clk)
+        if (ld_we)
+            dmem[ld_addr[13:0]] <= ld_data;
+        else if (we && sel)
+            dmem[dst_idx] <= dmem_wdata;
+
+endmodule

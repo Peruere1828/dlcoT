@@ -36,6 +36,20 @@
 #define KBD_VALID   0x1u
 #define KBD_OVF     0x2u
 
+/* 图形层: 320x240, 8 位索引色, 帧缓冲地址 y*320 + x */
+#define GFX_CTRL    0x00A00000u   /* bit0 图形模式, bit1 清屏(自清), bit[15:8] 调色板地址 */
+#define GFX_PAL     0x00A00004u   /* 调色板数据, 低 12 位 RGB444 */
+#define GFX_STATUS  0x00A00008u   /* 只读: bit0 清屏忙, bit1 场消隐 */
+#define GFX_FB      0x00B00000u   /* 帧缓冲, 按字节写 */
+
+#define GFX_MODE    0x01u
+#define GFX_CLEAR   0x02u
+#define GFX_BUSY    0x01u
+#define GFX_VBLANK  0x02u
+
+#define GFX_W       320u
+#define GFX_H       240u
+
 /* 键盘送来的特殊键: 硬件在 ps2_ascii 里把扫描码映射成这些控制字节.
  * 取值都小于 0x20 或等于 0x7F, 不会和可打印字符冲突.
  */
@@ -99,6 +113,24 @@ const char *cmd_name(u32 i);
 
 /* 扫雷小游戏 */
 void mines_run(u32 seed);
+
+/* 图形层 */
+void gfx_init(void);
+void gfx_mode_off(void);
+void gfx_clear(void);
+void gfx_wait_frame(void);
+void gfx_set_pal(u32 i, u32 rgb);
+u32  gfx_get_pal(u32 i);
+void gfx_pixel(int x, int y, u32 c);
+void gfx_line(int x0, int y0, int x1, int y1, u32 c);
+void gfx_rect(int x0, int y0, int x1, int y1, u32 c);
+void gfx_fill(int x0, int y0, int x1, int y1, u32 c);
+void gfx_circle(int cx, int cy, int r, u32 c);
+void gfx_demo(void);
+void gfx_plasma(void);
+void gfx_stars(void);
+void gfx_cube(void);
+void gfx_mandel(void);
 
 int  getchar(void);
 u32  millis(void);

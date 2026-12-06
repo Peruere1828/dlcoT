@@ -9,6 +9,7 @@
  *   led <值>      写 LED, 支持 0x 前缀的十六进制
  *   sw            显示拨动开关的值
  *   mines [种子]  扫雷小游戏, 不带种子就用毫秒计数
+ *   gfx <演示>    图形模式: test / plasma / stars / cube / mandel / off
  *   history       列出最近 8 条命令
  *   clear         清屏
  *   help          显示命令列表
@@ -114,7 +115,7 @@ static u32 fib(u32 n)
 /* 命令表: Tab 补全查这张表, 加新命令时只改这里和 run_command 的分派 */
 static const char *const g_cmds[] = {
     "hello", "help", "time", "fib", "calc", "mem",
-    "echo", "led", "sw", "mines", "history", "clear"
+    "echo", "led", "sw", "mines", "gfx", "history", "clear"
 };
 
 u32 cmd_count(void)
@@ -393,7 +394,7 @@ static void run_command(char *s)
             putch('\n');
         }
     } else if (streq(name, "help")) {
-        puts("cmds: hello time fib calc mem echo led sw mines history clear help\n");
+        puts("cmds: hello time fib calc mem echo led sw mines gfx history clear help\n");
         puts("keys: Left/Right move, Up/Down history, Tab complete\n");
     } else if (streq(name, "echo")) {
         puts(arg);
@@ -413,6 +414,32 @@ static void run_command(char *s)
             puts("led: 0x");
             put_hex(n, 4);
             putch('\n');
+        }
+    } else if (streq(name, "gfx")) {
+        if ((*arg == '\0') || streq(arg, "test")) {
+            gfx_demo();
+            gfx_mode_off();
+            vga_init();
+        } else if (streq(arg, "plasma")) {
+            gfx_plasma();
+            gfx_mode_off();
+            vga_init();
+        } else if (streq(arg, "stars")) {
+            gfx_stars();
+            gfx_mode_off();
+            vga_init();
+        } else if (streq(arg, "cube")) {
+            gfx_cube();
+            gfx_mode_off();
+            vga_init();
+        } else if (streq(arg, "mandel")) {
+            gfx_mandel();
+            gfx_mode_off();
+            vga_init();
+        } else if (streq(arg, "off")) {
+            gfx_mode_off();
+        } else {
+            puts("gfx: test|plasma|stars|cube|mandel|off\n");
         }
     } else if (streq(name, "history")) {
         if (streq(arg, "clear"))

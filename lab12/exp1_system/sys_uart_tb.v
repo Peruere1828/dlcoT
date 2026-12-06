@@ -336,10 +336,10 @@ module sys_uart_tb;
             $display("MISMATCH imem[1]: got %08h, expected 0000006F",
                      u_dut.u_imem.mem[1]);
         end
-        if (u_dut.u_bus.dmem[0] !== 32'hDEAD_BEEF) begin
+        if (u_dut.u_bus.u_dmem.dmem[0] !== 32'hDEAD_BEEF) begin
             errors = errors + 1;
             $display("MISMATCH dmem[0]: got %08h, expected DEADBEEF",
-                     u_dut.u_bus.dmem[0]);
+                     u_dut.u_bus.u_dmem.dmem[0]);
         end
         if (u_dut.loader_cpu_hold !== 1'b0) begin
             errors = errors + 1;

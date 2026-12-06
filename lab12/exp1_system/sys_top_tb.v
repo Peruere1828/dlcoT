@@ -68,7 +68,7 @@ module sys_top_tb;
         integer phys;
         begin
             phys = (u_dut.u_bus.top_row_r + row) & 5'h1F;
-            scr  = u_dut.u_bus.charmem[phys * 128 + col];
+            scr  = u_dut.u_video.charmem[phys * 128 + col];
         end
     endfunction
 
@@ -322,6 +322,26 @@ module sys_top_tb;
         end
     endtask
 
+    // 图形演示画一屏要几十毫秒, 单独放宽等待上限
+    task wait_byte_long;
+        input integer row;
+        input integer col;
+        input [7:0] exp;
+        integer guard;
+        begin
+            guard = 0;
+            while ((scr(row, col) !== exp) && (guard < 60_000_000)) begin
+                @(posedge clk100);
+                guard = guard + 1;
+            end
+            if (guard >= 60_000_000) begin
+                errors = errors + 1;
+                $display("MISMATCH: 等 row %0d col %0d 变成 %02h 超时, got %02h",
+                         row, col, exp, scr(row, col));
+            end
+        end
+    endtask
+
     // 等光标落到屏幕 (row, col), 再检查物理行与硬件换算出的屏幕行
     task check_cursor;
         input integer row;
@@ -330,7 +350,7 @@ module sys_top_tb;
         integer guard;
         begin
             guard = 0;
-            while (((u_dut.cur_disp_row !== row[4:0]) ||
+            while (((u_dut.u_video.cur_disp_row !== row[4:0]) ||
                     (u_dut.u_bus.cursor_r[6:0] !== col[6:0])) &&
                    (guard < 2_000_000)) begin
                 @(posedge clk100);
@@ -339,14 +359,14 @@ module sys_top_tb;
             if (guard >= 2_000_000) begin
                 errors = errors + 1;
                 $display("MISMATCH cursor: 等 screen (%0d,%0d) 超时, 现在 screen row %0d col %0d",
-                         row, col, u_dut.cur_disp_row, u_dut.u_bus.cursor_r[6:0]);
+                         row, col, u_dut.u_video.cur_disp_row, u_dut.u_bus.cursor_r[6:0]);
             end
             if (u_dut.u_bus.cursor_r[11:7] !== phys_exp[4:0]) begin
                 errors = errors + 1;
                 $display("MISMATCH cursor: 物理行 got %0d, expected %0d",
                          u_dut.u_bus.cursor_r[11:7], phys_exp);
             end
-            if (u_dut.cur_row_vis !== 1'b1) begin
+            if (u_dut.u_video.cur_row_vis !== 1'b1) begin
                 errors = errors + 1;
                 $display("MISMATCH cursor: 硬件认为光标行不可见 (top_row=%0d, phys=%0d)",
                          u_dut.u_bus.top_row_r, u_dut.u_bus.cursor_r[11:7]);
@@ -364,15 +384,15 @@ module sys_top_tb;
         integer guard;
         begin
             guard = 0;
-            while ((!(u_dut.valid && (u_dut.v_row == row[4:0]) &&
-                      (u_dut.char_col == col[6:0]))) && (guard < 600_000)) begin
+            while ((!(u_dut.u_video.valid && (u_dut.u_video.v_row == row[4:0]) &&
+                      (u_dut.u_video.char_col == col[6:0]))) && (guard < 600_000)) begin
                 @(negedge u_dut.pclk);
                 guard = guard + 1;
             end
             if (guard >= 600_000) begin
                 errors = errors + 1;
                 $display("MISMATCH %0s: VGA 一直没扫到 (%0d,%0d)", name, row, col);
-            end else if (u_dut.cursor_here !== 1'b1) begin
+            end else if (u_dut.u_video.cursor_here !== 1'b1) begin
                 errors = errors + 1;
                 $display("MISMATCH %0s: VGA 扫到 (%0d,%0d) 时 cursor_here=0, 光标没有画在这一格",
                          name, row, col);
@@ -556,7 +576,7 @@ module sys_top_tb;
         wait_prompt(28);
 
         expect_row(25, 6, "> help");
-        expect_row(26, 66, "cmds: hello time fib calc mem echo led sw mines history clear help");
+        expect_row(26, 70, "cmds: hello time fib calc mem echo led sw mines gfx history clear help");
         expect_row(27, 52, "keys: Left/Right move, Up/Down history, Tab complete");
         expect_row(28, 2, "> ");
 
@@ -892,6 +912,68 @@ module sys_top_tb;
         end
         check_cursor(0, 2, 0);
 
+        // ---------------- 图形模式 ----------------
+        type_line("gfx test");
+        key_enter;
+
+        i = 0;
+        while ((u_dut.gfx_mode !== 1'b1) && (i < 20_000_000)) begin
+            @(posedge clk100);
+            i = i + 1;
+        end
+        if (u_dut.gfx_mode !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH: gfx 没有进入图形模式");
+        end
+
+        // 软件画完会在第 29 行写状态栏, 等它出现再检查帧缓冲
+        wait_byte_long(29, 0, "g");
+
+        // 彩条: 帧缓冲第 0 行
+        if (u_dut.u_video.u_gfx.gfb[0][7:0] !== 8'd1) begin
+            errors = errors + 1;
+            $display("MISMATCH: fb(0,0) = %0d, want 1",
+                     u_dut.u_video.u_gfx.gfb[0][7:0]);
+        end
+        // 彩条每条 40 像素宽, 颜色 = 条号 + 1
+        if (u_dut.u_video.u_gfx.gfb[10][7:0] !== 8'd2) begin     // x = 40
+            errors = errors + 1;
+            $display("MISMATCH: fb(40,0) = %0d, want 2",
+                     u_dut.u_video.u_gfx.gfb[10][7:0]);
+        end
+        if (u_dut.u_video.u_gfx.gfb[30][7:0] !== 8'd4) begin     // x = 120
+            errors = errors + 1;
+            $display("MISMATCH: fb(120,0) = %0d, want 4",
+                     u_dut.u_video.u_gfx.gfb[30][7:0]);
+        end
+        if (u_dut.u_video.u_gfx.gfb[79][31:24] !== 8'd8) begin   // x = 319
+            errors = errors + 1;
+            $display("MISMATCH: fb(319,0) = %0d, want 8",
+                     u_dut.u_video.u_gfx.gfb[79][31:24]);
+        end
+
+        // 任意键退出, 回到字符终端
+        type_char("q");
+        i = 0;
+        while ((u_dut.gfx_mode !== 1'b0) && (i < 20_000_000)) begin
+            @(posedge clk100);
+            i = i + 1;
+        end
+        if (u_dut.gfx_mode !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH: 退出图形模式失败");
+        end
+
+        i = 0;
+        while ((!(scr(0, 0) === 8'h3E && scr(0, 1) === 8'h20)) && (i < 5_000_000)) begin
+            @(posedge clk100);
+            i = i + 1;
+        end
+        if (!(scr(0, 0) === 8'h3E && scr(0, 1) === 8'h20)) begin
+            errors = errors + 1;
+            $display("MISMATCH: 退出图形模式后没有回到命令行");
+        end
+
         // ---------------- 结果 ----------------
         if (errors == 0)
             $display("TEST PASSED");
@@ -902,10 +984,10 @@ module sys_top_tb;
         $finish;
     end
 
-    // 超时保护: 加了串口后每个 putch 多一次 STATUS 读和 DATA 写, 软件略慢,
-    // 原 70ms 不够用, 放宽到 200ms (正常跑完约 83ms)
+    // 超时保护: 加了串口和图形演示后软件更慢, 放宽到 300ms
+    // (扫雷加终端约 83ms, 图形测试图约 25ms)
     initial begin
-        #200_000_000;
+        #300_000_000;
         $display("TEST FAILED: timeout");
         $finish;
     end

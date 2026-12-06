@@ -8,8 +8,12 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `sys_top.v` | 顶层与全部外设：时钟复位、总线译码、数据存储器、字符显存、VGA 时序、字模 ROM、PS/2 键盘、115200 串口控制台、硬件加载器、定时器、数码管 |
+| `sys_top.v` | 顶层连线与时钟复位，另含指令存储器、毫秒定时器、数码管扫描 |
 | `rv32ip.v` | RV32I 五段流水线 CPU，从 `lab10/exp1_cpu/rv32ip.v` 复制，内容相同 |
+| `sys_bus.v` | 64KB 数据存储器、总线译码、键盘 FIFO、显存与图形写选通、外设寄存器 |
+| `sys_video.v` | 640×480 VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
+| `sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
+| `sys_serial.v` | 115200 串口收发、字节转键盘控制码、硬件加载器 |
 | `main.hex` | 指令存储器初始化，`sw/Makefile` 生成 |
 | `main_d.hex` | 数据存储器初始化，`sw/Makefile` 生成，已补齐到 16384 字 |
 | `vga_font.txt` | 256 字符 × 16 行字模，从 `lab11/exp1_charterm/vga_font.txt` 复制，即林同学修正过的版本 |
@@ -51,7 +55,8 @@ set_property generic {
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口 MMIO |
+| `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口与图形 MMIO |
+| `gfx_tb.v` | 图形层自检，覆盖调色板、字节写、清屏引擎、2 倍放大与字符叠加 |
 | `sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
 | `uart_tb.v` | 串口收发与键映射自检 |
 | `loader_tb.v` | 加载器协议自检 |
@@ -90,6 +95,7 @@ hello | time | fib n | help
 | `calc <表达式>` | 整数四则运算，支持括号、负号、`0x` 十六进制 |
 | `mem <地址> [个数]` | 按字打印数据地址空间，默认 8 个字，最多 32 个 |
 | `mines [种子]` | 扫雷小游戏，9×9 / 10 雷；不带种子时用毫秒计数 |
+| `gfx <演示>` | 图形模式，演示有 `test`、`plasma`、`stars`、`cube`、`mandel`，`gfx off` 回到字符模式 |
 | `echo <文字>` | 原样打印参数 |
 | `led <值>` | 写 `LED[14:0]`，`0x` 开头按十六进制，否则十进制 |
 | `sw` | 打印拨动开关的值，如 `sw: 0xa55a` |
@@ -172,6 +178,27 @@ Windows 把 `--port` 换成 `COM4` 一类。没有 `pyserial` 时可以先跑 `-
 
 游戏每画完一帧就把帧号写到数码管寄存器 `0x0060_0004`，上板时数码管会跟着跳，testbench 也靠它判断一帧是否画完。
 
+## 3.1 图形模式
+
+`gfx` 进入 320×240、8 位索引色的图形层，硬件把每个像素放大成 2×2 显示在 640×480 上。字符层仍然工作，字模点亮的像素一律显示白色，所以提示符和状态栏可以直接叠在图形上。
+
+| 命令 | 内容 |
+| :--- | :--- |
+| `gfx test` | 静态测试图：8 条竖彩条、渐变方块、两个圆、交叉线和矩形 |
+| `gfx plasma` | 动态等离子，160×120 计算后每像素写 2×2 |
+| `gfx stars` | 96 颗星下落，每帧先用硬件清屏 |
+| `gfx cube` | 自动旋转的线框立方体 |
+| `gfx mandel` | Mandelbrot 集，80×60 个 4×4 方块 |
+| `gfx off` | 回到字符模式 |
+
+演示期间任意键退出，退出后自动清屏回到命令行提示符。帧缓冲地址是 `y*320 + x`，软件里 `(y<<8) + (y<<6) + x` 就是 `y*320 + x`，不要用乘法。
+
+清屏由硬件完成：写 `GFX_CTRL` bit1，硬件用 19200 个周期把帧缓冲清零，期间 `GFX_STATUS` bit0 为 1。逐字节清 76800 字节要慢得多，动画每帧都靠这个引擎。`GFX_STATUS` bit1 是场消隐，`gfx_wait_frame` 用它对齐帧，避免撕裂。
+
+调色板 256 项、每项 RGB444。`gfx_init` 先按三角波生成一条彩虹，再把 0 号固定成黑色；`gfx_set_pal(i, rgb)` 可以单独改一项，需要红色就写 `0xF00`。
+
+CPU 是 25MHz、每条指令约一个周期，写一个像素加上地址计算大约十几个周期。等离子一帧 19200 次内层循环约 2ms 计算加 3ms 写，实测二十帧每秒左右；星空每帧只有硬件清屏和 96 次写，跑满 60Hz。
+
 ## 4. 内存映射
 
 CPU 数据地址 32 位，`sys_bus` 按段译码：
@@ -193,6 +220,10 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | `0x0070_0000` | 4 B | 串口数据：写低 8 位发送，读低 8 位是最近收到的原始字节 | 读/写 |
 | `0x0070_0004` | 4 B | 串口状态：bit0 键盘 FIFO 有数据，bit1 发送 FIFO 满，bit2 键盘溢出，bit3 帧错误，bit4 收到过字节 | 读 |
 | `0x0070_0008` | 4 B | 串口控制：bit0 并入键盘使能，bit1 清发送 FIFO，bit2 清粘滞标志 | 写 |
+| `0x00A0_0000` | 4 B | 图形控制：bit0 图形模式，bit1 清屏自清除，bit[15:8] 调色板地址 | 读/写 |
+| `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读/写 |
+| `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
+| `0x00B0_0000` | 76800 B | 图形帧缓冲 320×240，每像素一字节，地址 `y*320+x` | 按字节写 |
 
 `0x0020_0000` 与 `0x0021_0000` 的高 12 位相同，所以显存按 `addr[31:16]` 译码，寄存器按整字地址精确比较。
 
@@ -224,7 +255,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 - `main.hex` 只有一个 `@00000000`；
 - `main_d.hex` 从 `@00000000` 开始，数据段较多时会出现第二个 `@` 段地址，加载器按出现顺序处理。
 
-当前 `main.hex` 约 4600 字，`main_d.hex` 补齐到 16384 字，但串口加载脚本只发送到最后一个非零字，实际约 220 字。可以用 dry-run 检查：
+当前 `main.hex` 约 6200 字，`main_d.hex` 补齐到 16384 字，但串口加载脚本只发送到最后一个非零字，实际约 220 字。可以用 dry-run 检查：
 
 ```bash
 python3 tools/serial_load.py --dry-run main.hex main_d.hex
@@ -242,42 +273,55 @@ python3 tools/serial_load.py --dry-run main.hex main_d.hex
 
 ## 6. 仿真
 
-五个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。
+六个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
+
+```bash
+RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v"
+```
 
 ```bash
 # 串口收发与键映射
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out sys_top.v uart_tb.v && vvp /tmp/uart.out"
+  bash -lc "iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out $RTL uart_tb.v && vvp /tmp/uart.out"
 
 # 加载器协议
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out sys_top.v loader_tb.v && vvp /tmp/loader.out"
+  bash -lc "iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out $RTL loader_tb.v && vvp /tmp/loader.out"
 
 # 外设级
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_mmio_tb -o /tmp/sim.out sys_top.v sys_mmio_tb.v && vvp /tmp/sim.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_mmio_tb -o /tmp/sim.out $RTL sys_mmio_tb.v && vvp /tmp/sim.out"
+
+# 图形层, 约 2ms 仿真时间
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s gfx_tb -o /tmp/gfx.out $RTL gfx_tb.v && vvp /tmp/gfx.out"
 
 # 全系统串口控制台与加载器, 约 20ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out sys_top.v rv32ip.v sys_uart_tb.v && vvp /tmp/sys_uart.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL sys_uart_tb.v && vvp /tmp/sys_uart.out"
 
-# 全系统, 约 83ms 仿真时间, 超时保护 200ms
+# 全系统, 约 144ms 仿真时间, 超时保护 300ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out sys_top.v rv32ip.v sys_top_tb.v && vvp /tmp/sim.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && vvp /tmp/sim.out"
 ```
 
 `sys_mmio_tb` 覆盖显存字节读写、起始行、光标、数据存储器 `sw/lw/sb/lbu/sh`、栈顶地址、LED 与开关、PS/2 收字符、FIFO 读出队语义、回车与断码、Tab 与 `E0` 扩展键的字节映射、Ctrl 组合键的 `0x80|序号` 编码、扩展键断码不出队、定时器递增，以及串口 MMIO 的发送脉冲、接收字节、粘滞状态位、控制寄存器自清除位。
 
 `uart_tb` 覆盖 115200 的位宽、起始位/数据/停止位、发送 FIFO 满和 flush、接收帧错误与背靠背字节、串口按键到方向键/Home/End/Delete/Ctrl 组合键的映射。`loader_tb` 覆盖 `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖和清零写次数。`sys_uart_tb` 先在串口上等 `RV32I System`，发 `hello\r` 并检查 `Hello World!`，再用 `ESC L` 装入一段小程序，检查 imem、dmem、`cpu_hold` 和 PC；它同时覆盖 UART 输入并入键盘 FIFO、C 的 `putch` 镜像和加载器全流程。
 
+`gfx_tb` 只例化 `sys_video`，依次检查调色板写入与读回、帧缓冲字节写不覆盖相邻字节、清屏引擎 19200 个周期后落 busy、图形模式位置位与复位；最后等 VGA 扫到第 0、1 行，逐像素比对颜色：2 倍放大后的两个色块、帧缓冲为 0 处为黑、字符 `A` 的字模像素为白。这一项要 1.2ms 仿真时间，是 640×480 时序决定的。
+
 `sys_top_tb` 分两个阶段。第一阶段装入真实的 C 程序，依次输入 `hello`、`fib 10`、`xyz`、按住 Shift 的 `Hello`、退格、`time`、`fib 46`、`fib 47`，连续输入 75 个字符验证行尾换行并在第二行行内改一个字符，再用左右方向键在行内插入、用 Tab 补全、用上下方向键翻历史、用 Home 和 Delete 改行，最后敲回车触发滚屏。第二阶段复位后测 `echo`、`sw`、`led`、`history`、`history clear`、`clear` 命令和 Ctrl+A/E/L/C/U 五个组合键，其中 Ctrl+C 另用一条跨两行的输入行验证，`^C` 必须打在第 2 行行尾；再测 `calc` 的四则运算、括号与除零、`mem` 读寄存器、`time` 的时:分:秒格式。命令之间逐字符比对显存内容；光标另外检查两项：读回光标的物理行并换算成屏幕行，以及等 VGA 扫描到光标格时 `cursor_here` 必须为 1。第三阶段用 `mi` + Tab 补成 `mines`，以固定种子 7 进入游戏，逐格比对棋盘：开局全隐藏、翻开左上角后的洪泛区域、插旗与取消、踩雷提示、`R` 重开、`Q` 退出回到命令行。
 
-仿真时间约 83ms，Vivado 里要把默认的 1000ns 改掉；testbench 内的超时保护是 200ms。
+最后一段输入 `gfx test`，用真实 C 程序写图形寄存器，检查硬件进入图形模式、帧缓冲里出现 8 条彩条的调色板序号，再敲任意键退出，确认模式位清零并回到命令行。
+
+仿真时间约 144ms，Vivado 里要把默认的 1000ns 改掉；testbench 内的超时保护是 300ms。
 
 ## 7. 综合后要检查的警告
 
@@ -301,6 +345,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 - 指令存储器 16K×32 的读写在上升沿，映射为约 16 个 `RAMB36` 的 simple dual-port。如果它被拆成 `RAMD64E`，先检查写端口是不是被改到了下降沿；下降沿写端口 Vivado 不会推断成 Block RAM。
 - 数据存储器是 64KB、16K×32，保持上升沿读、下降沿读改写。Vivado 会把它实现成 LUTRAM，约 8K 个 `RAMD64E`。不要改回 128KB，128KB 会超过 7A100T 的 LUTRAM 容量。
 - 字符显存 4K×8、字模 4K×12 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、512 个 `RAMD64E`。
+- 图形帧缓冲 76800 字节是 19200×32 的 simple dual-port Block RAM：写口只在 `cpu_clk` 上升沿、按 4 位字节使能，读口在 `pclk` 上升沿。约 19 个 `RAMB36E1`，加指令存储器的 16 个共 35 个，7A100T 有 135 个。综合报告里它应该出现在 `RAMB36E1` 一栏；如果跑进 `RAMD64E`，说明字节使能写没有推断成 BRAM，检查是不是把 `gfb[widx][7:0] <= ...` 改成了变址 part-select。
 - 合计约 10K 个 `RAMD64E`，7A100T 提供 19000 个，余量足够。如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
 
 ## 8. 与 `../PLAN.md` 的差异
@@ -319,7 +364,9 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 串口接收单独 FIFO | 并入键盘 FIFO | `getchar` 不需要区分 PS/2 和串口 |
 | 加载器用 `i/d/r/q` 命令 | `ESC L` 进入，`#I/#D/#C/@/字/#R` | 和 `main.hex` 的 `@字地址` 格式直接对齐，主机脚本简单 |
 | 串口逐格镜像 mines | mines 只画 VGA | 逐格 ANSI 定位会塞满 115200，拖慢系统 |
-| `sys_top_tb` 超时 70ms | 200ms，正常约 83ms | 每个 `putch` 多一次串口状态读和写 |
+| `sys_top_tb` 超时 70ms | 300ms，正常约 144ms | 每个 `putch` 多一次串口状态读和写，又加了图形演示 |
+| 全部模块写在 `sys_top.v` 一个文件 | 拆成 `sys_top/sys_bus/sys_video/sys_keyboard/sys_serial` 五个文件 | 加图形后单文件接近 3000 行，按键盘、视频、串口分组更好读 |
+| 图形帧缓冲待定 | 320×240×8bpp，Block RAM，硬件清屏 | 76800 字节放 LUTRAM 会挤掉数据存储器，必须用 BRAM |
 
 ## 9. 常见问题
 
@@ -332,7 +379,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 一次按键出多个字符 | 读数据寄存器出队了；确认只有写 `0x0030_0008` 才弹出 |
 | 光标跑行或消失 | 光标寄存器写的是显存物理行，硬件必须减去 `top_row` 再和扫描行比较；滚屏后物理行会超出 0 到 29 |
 | 方向键、Tab 没反应 | 先看数码管上显示的按键字节：Tab 应为 `09`，方向键应为 `11` 到 `14`；如果是 `00`，说明扫描码没进 `ps2_ascii` 的扩展分支 |
-| 程序不跑 | 看 `main.dump` 的 `entry` 是否在 `0x0`，`entry` 有没有 `lui sp,0x120`；确认 `main.hex` 已加入工程 |
+| 程序不跑 | 看 `main.dump` 的 `entry` 是否在 `0x0`，`entry` 有没有 `lui sp,0x110`；确认 `main.hex` 已加入工程 |
 | 综合或仿真报找不到 `main.hex` | `$readmemh` 用的是相对路径。行为仿真的工作目录在工程下的 `sim_1/behav/xsim`，找不到时把 6 个文件复制到该目录，或把 `sys_top.v` 里的文件名改成绝对路径 |
 | 综合报锁存器 | 检查译码 `case` 有没有 `default`、读数据选择有没有默认值 |
 | 串口无输出 | 端口选错；J6 的 FT2232 一般给出两个口，选 UART 那个；确认 115200 8N1、无流控、本地回显关闭；确认 bitstream 里有新串口逻辑 |
@@ -342,4 +389,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 加载器能进但 `#C` 不过 | 脚本在等 `C` 应答；清 16384 字约 0.66ms；确认没有用旧脚本，且终端没有被本地回显干扰 |
 | 下载 OK 但程序不跑 | `#R` 后 CPU 从 0 开始；检查 `main.hex` 第一个字和 `imem[0]`；加载地址按字而不是字节；`main_d.hex` 是否已清空并重写 |
 | 上电就卡住 | 如果 `UART_STATUS` bit1 恒为 1，`vga_init` 的串口清屏会一直等；检查发送 FIFO 的 `full` 逻辑和 `uart_tx` 复位 |
+| 图形命令黑屏 | 先看字符层：屏幕上应该还能看到白字，`gfx off` 能回到终端说明总线译码正常；再查帧缓冲是不是被综合成 LUTRAM、`GFX_CTRL` bit0 有没有置上 |
+| 图形只有黑白两色 | 调色板没有写进去，或者 RGB444 的高低 4 位接反；用 `gfx_get_pal` 读回比对 |
+| 图形正常但文字错位 | 字符层和图形层必须延迟同样的拍数；帧缓冲是 BRAM 读，比字符层晚一拍，像素合成里两级寄存器不能少 |
 | 仿真过了板上不对 | 先只看数码管和 LED：心跳 LED 在闪说明时钟与定时器正常，再查显存、键盘和串口 |
