@@ -235,8 +235,9 @@ def run_download(args, code_tokens, data_tokens):
         _command(ser, "#C\n", b"C", 2.0, args.verbose)
         data_words = _send_tokens(ser, data_tokens, "dmem", args.verbose)
 
-        # 释放复位, 从 0 开始执行
-        _command(ser, "#R\n", b"OK", 2.0, args.verbose)
+        # 释放复位, 从 0 开始执行. 这里不要跟换行: 加载器收到 R 就释放 CPU,
+        # 紧随其后的 \n 会被串口键盘当成一次 Enter, 在终端里多打一条空命令.
+        _command(ser, "#R", b"OK", 2.0, args.verbose)
 
     except (LoaderError, serial.SerialException, OSError) as exc:
         print("error: %s" % exc, file=sys.stderr)
