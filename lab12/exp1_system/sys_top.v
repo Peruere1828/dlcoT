@@ -489,11 +489,10 @@ endmodule
 
 
 // ----------------------------------------------------------------------
-// 指令存储器: 64KB, 16K 字, 同步读, 加载器在下降沿写
-// 读沿取上升沿: PC 在上一个下降沿稳定, 上升沿读出, 再由下降沿的 IF/ID 采样
-// 写沿取下降沿: 加载器在下降沿先把地址/数据/写使能准备好, 存储器看到的是
-// 上一个下降沿的值, 因此一个 negedge 写一个字, 不会和 CPU 的读冲突.
-// 两个端口都带寄存器, 综合后仍是 block RAM.
+// 指令存储器: 64KB, 16K 字, 同步读, 加载器写
+// 读和写都在上升沿: 这样 Vivado 能推断成 simple dual-port block RAM.
+// 加载器在下降沿把地址/数据/写使能准备好, 保持一个完整周期, 上升沿写入;
+// 加载期间 CPU 被复位, 读写不会冲突.
 // ----------------------------------------------------------------------
 module sys_imem #(
     parameter [8*255:0] INIT_FILE = "main.hex"
@@ -514,12 +513,11 @@ module sys_imem #(
         $readmemh(INIT_FILE, mem);
     end
 
-    always @(posedge clk)
-        dout <= mem[addr[15:2]];
-
-    always @(negedge clk)
+    always @(posedge clk) begin
         if (ld_we)
             mem[ld_addr] <= ld_data;
+        dout <= mem[addr[15:2]];
+    end
 
 endmodule
 
@@ -1361,6 +1359,10 @@ endmodule
 // 写口在上升沿入队, 读口把队首字节装进移位寄存器后按 217 个周期一位
 // 发送: 起始位 0, 8 位数据 LSB 在前, 停止位 1. flush 清空 FIFO 并中止
 // 当前字节, 输出立即回到高电平.
+//
+// 队首是组合读, 4096x8 用分布式 RAM 实现, 约 512 个 LUT, 不占 Block RAM.
+// 设计里 dmem 已经占掉大部分 LUTRAM, 但加这一块仍在 7A100T 的 19000 个
+// RAMD64E 以内; 如果以后 dmem 也改成 BRAM, 这里可以再改回同步读.
 // ----------------------------------------------------------------------
 module uart_tx #(
     parameter integer CLK_PER_BIT = 217
@@ -1377,7 +1379,7 @@ module uart_tx #(
     localparam integer FIFO_AW    = 12;
     localparam integer FIFO_DEPTH = 4096;
 
-    (* ram_style = "block" *) reg [7:0] fifo [0:FIFO_DEPTH-1];
+    reg [7:0] fifo [0:FIFO_DEPTH-1];
     reg [FIFO_AW-1:0] wptr;
     reg [FIFO_AW-1:0] rptr;
     reg [FIFO_AW:0]   count;
@@ -1588,10 +1590,10 @@ endmodule
 // ----------------------------------------------------------------------
 // 串口硬件加载器
 //
-// 在 negedge cpu_clk 上运行, 这样写存储器的地址/数据/写使能在 negedge
-// 更新, 存储器在同一个 negedge 看到的是上一次的值, 正好稳定一个完整
-// CPU 周期. 正常模式下监听原始串口的 ESC L; 进入后拉高 cpu_hold 复位
-// CPU, 清空发送和键盘 FIFO, 然后按行接收:
+// 在 negedge cpu_clk 上运行, 地址/数据/写使能更新后保持一个完整周期.
+// imem 在上升沿写, dmem 在下降沿写, 两者都能看到稳定的值; 加载期间
+// CPU 被复位, 不会和 CPU 的访问冲突. 正常模式下监听原始串口的 ESC L;
+// 进入后拉高 cpu_hold 复位 CPU, 清空发送和键盘 FIFO, 然后按行接收:
 //   #I / #D        选择指令/数据存储器
 //   #C             清零当前存储器
 //   @XXXXXXXX      设置字地址
