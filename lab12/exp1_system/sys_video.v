@@ -380,22 +380,32 @@ module sys_gfx (
 
     (* ram_style = "block" *) reg [31:0] gfb [0:FB_WORDS-1];
 
-    wire [14:0] widx = waddr[16:2];
+    wire [14:0] widx  = waddr[16:2];
     wire [1:0]  wlane = waddr[1:0];
 
+    // 写口: 清屏引擎和 CPU 共用一组地址/数据, 用 4 位字节使能选要写的字节.
+    //
+    // 这里必须是"一个地址 + 一个数据 + 独立的逐字节使能"这一种写法, 也就是
+    // Vivado 推断 BRAM 字节写的要求. 不能写成 if/else 选字节, 也不能在两个
+    // 分支里用不同的写地址: 那样 Vivado 认不出字节写, 会把 32 位存储器拆成
+    // 几个 8 位存储器并互相复制, 最后落成分布式 RAM (RAMD64E), 8 字节像素
+    // 的 76800 字节一复制就把 7A100T 的 19000 个 LUTRAM 撑爆.
+    wire [14:0] fb_waddr = clr_busy ? clr_idx : widx;
+    // 字节使能写要求数据出现在对应字节的位上, CPU 送来的是低 8 位,
+    // 所以四组都填同一个字节; 清屏时整字写 0
+    wire [31:0] fb_wdata = clr_busy ? 32'd0 : {4{wdata[7:0]}};
+    wire [3:0]  fb_we    = clr_busy ? 4'b1111
+                                    : (wr_pix ? (4'b0001 << wlane) : 4'b0000);
+
     always @(posedge clk) begin
-        if (clr_busy)
-            gfb[clr_idx] <= 32'd0;
-        else if (wr_pix) begin
-            if (wlane == 2'd0)
-                gfb[widx][7:0]   <= wdata[7:0];
-            else if (wlane == 2'd1)
-                gfb[widx][15:8]  <= wdata[7:0];
-            else if (wlane == 2'd2)
-                gfb[widx][23:16] <= wdata[7:0];
-            else
-                gfb[widx][31:24] <= wdata[7:0];
-        end
+        if (fb_we[0])
+            gfb[fb_waddr][7:0]   <= fb_wdata[7:0];
+        if (fb_we[1])
+            gfb[fb_waddr][15:8]  <= fb_wdata[15:8];
+        if (fb_we[2])
+            gfb[fb_waddr][23:16] <= fb_wdata[23:16];
+        if (fb_we[3])
+            gfb[fb_waddr][31:24] <= fb_wdata[31:24];
     end
 
     // VGA 读口: 320x240 像素 2 倍放大到 640x480
