@@ -8,7 +8,7 @@
 
 ## 0. 结论
 
-现有系统已经是一个完整的 RV32I 计算机：五段流水线 CPU、64KB 数据存储器、字符显存、VGA、PS/2 键盘、定时器、MMIO 总线、C 工具链、命令行编辑、扫雷和两个自检 testbench。扩展不需要重写系统，围绕现有 MMIO 总线加外设、围绕现有 CPU 加指令和异常即可。
+现有系统已经是一个完整的 RV32I 计算机：五段流水线 CPU、64KB 数据存储器、字符显存、320×240 图形层、VGA、PS/2 键盘、串口控制台与加载器、定时器、MMIO 总线、C 工具链、命令行编辑、扫雷和六个自检 testbench。扩展不需要重写系统，围绕现有 MMIO 总线加外设、围绕现有 CPU 加指令和异常即可。
 
 优先顺序按“投入产出比”排：
 
@@ -25,7 +25,9 @@
 
 新增的物理接口只有音频输出和以太网两个。串口复用 J6 现有的 USB-UART，VGA、PS/2 键盘、开关、LED、数码管都是板上已有的。图形和 CPU 扩展不增加接口，属于系统内部升级。
 
-如果只有一个星期，做串口加音频，再花半天做以太网 MDIO 自检。如果有两周，按第 4 节路线 E 排：串口与加载器 → 音频 → 以太网自检和 ping/UDP → RV32IM/CSR 或图形。以太网先过 MDIO 自检，失败就转路线 B1，见 3.6。
+执行情况：串口控制台与加载器、图形模式已于 2026-12-06 完成并上板；音频按目前的安排跳过；下一步在以太网和 RV32IM 之间选。
+
+如果只有一个星期，做串口加图形，再花半天做以太网 MDIO 自检。如果有两周，按第 4 节路线 E 排：串口与加载器 → 音频 → 以太网自检和 ping/UDP → RV32IM/CSR 或图形。以太网先过 MDIO 自检，失败就转路线 B1，见 3.6。
 
 ## 1. 现有系统盘点
 
@@ -33,35 +35,42 @@
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `exp1_system/sys_top.v` | 顶层、时钟复位、总线译码、数据存储器、字符显存、VGA、字模、PS/2、定时器、数码管 |
+| `exp1_system/sys_top.v` | 顶层连线、指令 BRAM、毫秒定时器、数码管 |
+| `exp1_system/sys_bus.v` | 64KB 数据存储器、总线译码、键盘 FIFO、显存与图形写选通、外设寄存器 |
+| `exp1_system/sys_video.v` | VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
+| `exp1_system/sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
+| `exp1_system/sys_serial.v` | 115200 串口收发、字节转键码、硬件加载器 |
 | `exp1_system/rv32ip.v` | 五段流水线 RV32I CPU，25MHz，load-use 阻塞、两级前转、EX 阶段解析跳转 |
-| `exp1_system/sys_top.xdc` | 引脚约束，只包含当前用到的开关、LED、数码管、PS/2、VGA |
-| `exp1_system/sw/` | `main.c`、`sys.c`、`mines.c`、`sys.h`、`mul.c`、Makefile、链接脚本 |
+| `exp1_system/sys_top.xdc` | 引脚约束，含开关、LED、数码管、PS/2、VGA、J6 串口 |
+| `exp1_system/sw/` | `main.c`、`sys.c`、`gfx.c`、`mines.c`、`sys.h`、`mul.c`、Makefile、链接脚本 |
+| `exp1_system/uart_tb.v`、`loader_tb.v` | 串口收发与加载器协议，`TEST PASSED` |
 | `exp1_system/sys_mmio_tb.v` | 外设级自检，`TEST PASSED` |
+| `exp1_system/gfx_tb.v` | 图形层自检，`TEST PASSED` |
+| `exp1_system/sys_uart_tb.v` | 串口控制台与加载器全系统自检，`TEST PASSED` |
 | `exp1_system/sys_top_tb.v` | 全系统自检，装入真实 `main.hex`，用 PS/2 时序敲键，`TEST PASSED` |
 
-软件已有 12 条命令：`hello`、`time`、`fib`、`calc`、`mem`、`echo`、`led`、`sw`、`mines`、`history`、`clear`、`help`。`readline` 支持左右键、Home/End/Delete、Tab 补全、上下键历史和 Ctrl 组合键。
+软件已有 13 条命令：`hello`、`time`、`fib`、`calc`、`mem`、`echo`、`led`、`sw`、`mines`、`gfx`、`history`、`clear`、`help`。`readline` 支持左右键、Home/End/Delete、Tab 补全、上下键历史和 Ctrl 组合键。
 
 ### 1.2 还能用的余量
 
 | 资源 | 现状 | 剩余 |
 | :--- | :--- | :--- |
-| 指令存储器 | `main.hex` 约 4453 字，共 16384 字 | 约 73% |
+| 指令存储器 | `main.hex` 6224 字，共 16384 字 | 约 62% |
 | 数据存储器 | 64KB，实际数据段不到 2KB，`main_d.hex` 补齐到 16384 字 | 大部分空闲，可做 RAM 盘、编辑缓冲 |
-| 存储 | imem 64KB 在 Block RAM，dmem 64KB 在 LUTRAM，显存 4KB、字模 4KB 在 LUTRAM | Block RAM 余量足够 320×240×8bpp 显存，LUTRAM 约 10K/19000 |
-| MMIO 地址 | 已用到 `0x0060_0004` | `0x0070_0000` 以上全空 |
+| 存储 | imem 用 16 个 `RAMB36`，图形帧缓冲用 19 个 `RAMB36`；dmem 64KB、字符显存 4KB、字模 4KB 在 LUTRAM | `RAMB36E1` 35/135，`RAMD64E` 13068/19000 |
+| MMIO 地址 | 已用到 `0x00B0_0000` 起的帧缓冲 | `0x00C0_0000` 以上全空 |
 | 板上 I/O | 16 开关、16 LED、8 位数码管、VGA、PS/2 | 4 个独立按键、2 个 RGB LED、串口、音频、以太网；板载温度、加速度计、麦克风本次不用 |
 | CPU | RV32I，无乘除、无 CSR、无中断 | `dbgdata` 已经输出当前 PC，顶层把它空接了，可以直接接到 `0x0060_0008` 和数码管 |
 
 ### 1.3 代码里的接口
 
 - `sys_bus` 用 `addr[31:20]` 选设备，新外设放在 `0x0070_0000` 以后不会和显存、寄存器冲突。显存单独用 `addr[31:16] == 16'h0020` 译码。
-- `sys_imem` 现在只有读端口，串口加载器要给它加一个写端口；`dmem` 已经有下降沿写端口，加载时把地址、数据、写使能多路选择一下即可。
+- `sys_imem` 已经带加载器写端口，`sys_dmem` 的下降沿写端口也接了加载器的整字写。新增外设不需要再动这两个存储器。
 - `rv32ip` 的 `dbgdata` 是当前 PC，顶层例化时写的是 `.dbgdata ()`，接出来就能在数码管和 `mem` 命令里看 PC，不需要改 CPU。
-- `charmem` 的字符背景是透明的，只有 `font_bit` 和光标位置点亮像素。图形模式可以直接把图形像素当背景，字模像素覆盖在上面，终端文字仍然可读。
+- 字符层的背景是透明的，只有 `font_bit` 和光标位置点亮像素。图形层的像素直接当背景，字模像素覆盖成白色，终端文字仍然可读。这两层已经在 `sys_video` 里合成。
 - CPU 的 `stallIF/stallID/stallEX` 和 `flushIF/flushID` 已经存在，RV32IM 的除法多周期阻塞可以复用这套逻辑。
-- Makefile 默认 `OPT ?= -O0`。改成 `-O2` 只需要一行，但必须重跑两个 testbench，确认 `volatile` 的 MMIO 轮询没有被优化掉。
-- `main_d.hex` 被补齐到 16384 字。串口加载器应该先清空存储器，或者只发送到最后一个非零字，不要每次传 294KB 的文本。
+- Makefile 默认 `OPT ?= -O0`。改成 `-O2` 只需要一行，但必须重跑六个 testbench，确认 `volatile` 的 MMIO 轮询没有被优化掉。
+- `main_d.hex` 被补齐到 16384 字。加载脚本只发送到最后一个非零字，当前实际是 325 个字，不要每次传整份文本。
 
 ## 2. 硬件条件核查
 
@@ -174,7 +183,7 @@ assign AUD_PWM = pwm_low ? 1'b0 : 1'bz;
 
 ## 3. 扩展菜单
 
-### 3.1 P0 串口控制台与加载器
+### 3.1 P0 串口控制台与加载器（已完成）
 
 **做什么。** 在 J6 的 USB-UART 上实现 115200 8N1 的收发，把终端输入输出同时接到 VGA 和串口。再加一个硬件加载器，通过串口把 `main.hex`、`main_d.hex` 写进 BRAM 并启动。
 
@@ -192,10 +201,10 @@ assign AUD_PWM = pwm_low ? 1'b0 : 1'bz;
 | 地址 | 名称 | 访问 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `0x0070_0000` | `UART_DATA` | 读/写 | 读低 8 位是接收字节，写低 8 位发送 |
-| `0x0070_0004` | `UART_STATUS` | 读 | bit0 接收有效，bit1 发送忙，bit2 接收溢出，bit3 帧错误 |
-| `0x0070_0008` | `UART_CTRL` | 写 | bit0 控制台回显使能，bit1 软复位，其余保留 |
+| `0x0070_0004` | `UART_STATUS` | 读 | bit0 键盘有数据，bit1 发送 FIFO 满，bit2 键盘溢出，bit3 帧错误，bit4 收到过字节 |
+| `0x0070_0008` | `UART_CTRL` | 写 | bit0 串口并入键盘使能，bit1 清发送 FIFO，bit2 清粘滞标志 |
 
-**输入输出合并。** UART 收到的字节直接推进现有 16 项键盘 FIFO，软件不需要区分来源。`putch` 在写显存的同时写 `UART_DATA`，串口和 VGA 显示同一份内容。PC 终端要关掉本地回显，否则会看到两遍。课程文档里的串口实验用 115200 8O1，PC 终端也能配；本方案先统一 8N1，要复用 `uart_port` 时再加奇校验。
+**输入输出合并。** UART 收到的字节直接推进现有 64 项键盘 FIFO，软件不需要区分来源。`putch` 在写显存的同时写 `UART_DATA`，串口和 VGA 显示同一份内容。PC 终端要关掉本地回显，否则会看到两遍。课程文档里的串口实验用 115200 8O1，PC 终端也能配；本方案先统一 8N1，要复用 `uart_port` 时再加奇校验。
 
 **加载器协议。** 硬件一直监听串口，看到 `ESC` 后跟 `L` 就进入加载模式，拉高 CPU 复位，接管指令和数据存储器的写端口。这个监听不依赖软件里的 `UART_CTRL`，所以程序跑飞、把串口外设关掉之后仍然能用。之后按行处理：
 
@@ -209,7 +218,7 @@ assign AUD_PWM = pwm_low ? 1'b0 : 1'bz;
 #R                释放复位，从 0 开始运行
 ```
 
-`main.hex` 和 `main_d.hex` 本身就是 `@字地址` 加 8 位十六进制字的格式，主机脚本只需要在文件前加一行 `#I` 或 `#D`，必要时加 `#C`，末尾加 `#R`。加载时 CPU 处于复位，`cpu_clk` 照常运行，加载器在 `negedge cpu_clk` 写 BRAM，不存在时钟门控和跨时钟域问题。`imem` 的写端口沿用 `dmem` 的“读在上升沿、写在下降沿”结构，综合后确认仍然推断成 BRAM，没有被拆成寄存器堆。进入加载模式时把键盘 FIFO 清空，避免 `ESC L` 这两个字节留在终端输入里。
+`main.hex` 和 `main_d.hex` 本身就是 `@字地址` 加 8 位十六进制字的格式，主机脚本只需要在文件前加一行 `#I` 或 `#D`，必要时加 `#C`，末尾加 `#R`。加载时 CPU 处于复位，`cpu_clk` 照常运行，加载器在 `negedge cpu_clk` 写 BRAM，不存在时钟门控和跨时钟域问题。`imem` 做成 simple dual-port BRAM，读写都在上升沿；加载器在下降沿把地址、数据、写使能准备好并保持一个完整周期，上升沿落下，综合后确认推断成 Block RAM。进入加载模式时把键盘 FIFO 清空，避免 `ESC L` 这两个字节留在终端输入里。
 
 **主机脚本。** 新增 `exp1_system/tools/serial_load.py`，依赖 `pyserial`，参数为串口、波特率、`main.hex`、`main_d.hex`。没有 `pyserial` 时可以用 `stty` 加 `cat`，但脚本更可靠。脚本负责去掉 `main_d.hex` 末尾的全零填充，先发 `#C` 清空，再发有效字。
 
@@ -217,16 +226,18 @@ assign AUD_PWM = pwm_low ? 1'b0 : 1'bz;
 
 - `uart_tb.v`：自发自收，检查 115200 下发送的字节序列、接收采样点、帧错误和溢出标志。
 - `loader_tb.v`：发一段小程序到 imem 和 dmem，运行后检查结果；检查 `#C` 和重复地址。
-- `sys_top_tb.v`：从 UART 输入 `hello`，检查 VGA 显存和串口输出一致；用加载器装入现有的 `main.hex`，检查程序能跑。
+- `sys_uart_tb.v`：从 UART 输入 `hello`，检查 VGA 显存和串口输出一致；用加载器装入一段小程序，检查 imem、dmem、`cpu_hold` 和 PC。
 - 上板：PC 串口终端敲 `hello`，VGA 同时显示；改一行 C 代码，重新编译，串口加载，几秒内看到新结果。
 
 **风险。** 低。主要坑是波特率误差、FIFO 溢出、加载时 CPU 没有真正复位、`main_d.hex` 末尾填充导致加载时间过长。
 
-**构建。** UART 和加载器模块直接写在 `sys_top.v` 里，Vivado 工程仍然只需要 `sys_top.v`、`rv32ip.v`、两个 hex、字模和 XDC。主机脚本不加入工程。
+**构建。** 串口模块在 `sys_serial.v` 里。Vivado 工程需要 6 个 RTL 文件、两个 hex、字模和 XDC，主机脚本不加入工程。
 
-**实施状态。** 2026-12-06 已实现并仿真通过。`uart_tb`、`loader_tb`、`sys_mmio_tb`、`sys_top_tb`、`sys_uart_tb` 在 iverilog 下全部 `TEST PASSED`，其中 `sys_uart_tb` 从串口等到启动横幅 `RV32I System`，发 `hello\r` 后收到 `Hello World!`，再用 `ESC L` 装入小程序并检查 imem、dmem、`cpu_hold` 和 PC。上板检查项和终端参数见 `exp1_system/README.md` 的 2.1、2.2 节。
+**实施状态。** 2026-12-06 已实现，仿真与上板都通过。`uart_tb`、`loader_tb`、`sys_mmio_tb`、`sys_top_tb`、`sys_uart_tb` 在 iverilog 下全部 `TEST PASSED`，其中 `sys_uart_tb` 从串口等到启动横幅 `RV32I System`，发 `hello\r` 后收到 `Hello World!`，再用 `ESC L` 装入小程序并检查 imem、dmem、`cpu_hold` 和 PC。主机脚本在 COM6 上装载 6224 个指令字和 325 个数据字约 5 秒。上板检查项和终端参数见 `exp1_system/README.md` 的 2.1、2.2 节。
 
-### 3.2 P0 音频：PWM、钢琴、音乐
+### 3.2 P0 音频：PWM、钢琴、音乐（本轮跳过）
+
+**本轮跳过。** 用户要求先做完串口和图形，音频留到以后，本节保留作为参考。
 
 **做什么。** 用 `AUD_PWM` 输出 8 位 PWM 音频，采样率 48kHz，PWM 频率约 390kHz。硬件产生正弦波，软件控制音高、音量、包络。实现 `beep`、`piano`、`music` 三条命令。
 
@@ -425,6 +436,8 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 
 按至多两周排。新增物理接口只有音频和以太网，主线围绕这两个接口；UART 是基础，CPU 和图形属于内部升级，作为并行项或回退项。AI 写代码不等于板级调试没有成本，下面的天数按实际调试和上板回归算。
 
+实际执行时先把串口和图形做完了：串口控制台与加载器、代码分层、图形模式在 2026-12-06 一天内完成并上板，音频跳过。剩下的时间按下面的路线选以太网或 RV32IM。
+
 ### 路线 E：两周，两个新接口，推荐
 
 以太网是唯一有硬件不确定性的部分，第 3 天先做 MDIO 自检，失败就转 B1。
@@ -550,7 +563,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | CPU | 愿意做 RV32IM 和 CSR/中断 |
 | 调试工具 | 没有万用表、示波器、逻辑分析仪；靠串口、LED、数码管、耳朵和 `ping` |
 
-还需要你定一件事：**两周的重心放在哪里。**
+已定的方向：串口与加载器、图形模式都已完成，音频跳过，接下来在以太网和 RV32IM 之间选。原始的三个选项保留在下面，供后续取舍参考。
 
 - **E 两个新接口**：UART → 音频 → 以太网 MDIO 自检 → ping/UDP → RV32IM。推荐，直接对应“音频 + 网线”这两个接口；如果以太网自检失败，自动转 B1。
 - **B1 系统优先**：UART → RV32IM → CSR/中断 → 音频 → 图形。放弃以太网，CPU 和系统部分最完整。
