@@ -317,6 +317,14 @@ module sys_uart_tb;
         send_str("#R");
         wait_ack(8'h4B);               // 'K'
 
+        // #R 的 R 不能漏进键盘 FIFO, 否则 CPU 启动后命令行会多一个 R
+        repeat (4) @(posedge clk100);
+        if (u_dut.u_bus.kbd_valid !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH loader release: kbd FIFO not empty, first=%02h",
+                     u_dut.u_bus.kfifo[u_dut.u_bus.kfifo_rptr]);
+        end
+
         // ---------------- 检查存储器 ----------------
         if (u_dut.u_imem.mem[0] !== 32'h0050_0093) begin
             errors = errors + 1;

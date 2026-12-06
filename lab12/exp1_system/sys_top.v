@@ -1742,6 +1742,7 @@ module uart_loader (
     reg [14:0] clear_idx;
 
     reg        cpu_hold_r;
+    reg        release_pending;   // #R 后多保持一个 negedge, 避免 R 漏进键盘 FIFO
     reg        ld_we_r;
     reg [14:0] ld_addr_r;
     reg [31:0] ld_data_r;
@@ -1790,6 +1791,7 @@ module uart_loader (
             clearing   <= 1'b0;
             clear_idx  <= 15'd0;
             cpu_hold_r <= 1'b0;
+            release_pending <= 1'b0;
             ld_we_r    <= 1'b0;
             ld_addr_r  <= 15'd0;
             ld_data_r  <= 32'd0;
@@ -1804,7 +1806,13 @@ module uart_loader (
             if (ld_we_r && !clearing)
                 ld_we_r <= 1'b0;
 
-            if (!cpu_hold_r) begin
+            if (release_pending) begin
+                // #R 已经收到, 再等一个 negedge 才释放 CPU. 这样 R 字节的
+                // rx_valid 上升沿还在 cpu_hold=1 期间, keymap 不会把它当成
+                // 键盘输入; 下一个 posedge 已没有 rx_valid, 不会漏字符.
+                cpu_hold_r      <= 1'b0;
+                release_pending <= 1'b0;
+            end else if (!cpu_hold_r) begin
                 // ---------------- 正常模式: 搜索 ESC L ----------------
                 if (rx_valid) begin
                     if (esc_seen) begin
@@ -1888,7 +1896,7 @@ module uart_loader (
                             nib_cnt   <= 4'd0;
                             hex_acc   <= 32'd0;
                         end else if (rx_data == 8'h52) begin  // 'R'
-                            cpu_hold_r <= 1'b0;
+                            release_pending <= 1'b1;
                             ld_we_r    <= 1'b0;
                             nib_cnt    <= 4'd0;
                             hex_acc    <= 32'd0;
