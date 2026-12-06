@@ -6,7 +6,7 @@
 // 下降沿写外设). 覆盖:
 //   1. 字符显存按字节读改写, VGA 读端口看到同一内容
 //   2. 起始行 top_row 与光标寄存器
-//   3. 数据存储器 sw/lw/sb/lbu, 以及 0x0011_FFFC 栈顶
+//   3. 数据存储器 sw/lw/sb/lbu, 以及 0x0010_FFFC 栈顶
 //   4. PS/2 键盘收一个字符, ASCII 正确 (含 Enter 与断码)
 //   5. Tab 键产生 0x09, 且只入队一次
 //   6. 扩展键 E0 + 通码: Up 0x11, Down 0x12, Right 0x13, Left 0x14,
@@ -248,9 +248,9 @@ module sys_mmio_tb;
         bus_read (32'h0010_0001, 3'b100, rd);
         check(rd, 32'h0000_00AA, "dmem lbu");
 
-        // 栈顶 0x0011_FFFC
-        bus_write(32'h0011_FFFC, 32'hDEAD_BEEF, 3'b010);
-        bus_read (32'h0011_FFFC, 3'b010, rd);
+        // 栈顶 0x0010_FFFC
+        bus_write(32'h0010_FFFC, 32'hDEAD_BEEF, 3'b010);
+        bus_read (32'h0010_FFFC, 3'b010, rd);
         check(rd, 32'hDEAD_BEEF, "dmem stack top");
 
         // 半字写

@@ -19,7 +19,7 @@
 //
 // 内存映射 (CPU 数据地址):
 //   0x0001_0000  16KB   指令存储器, 16K 字, 只读
-//   0x0010_0000  128KB  数据存储器, 32K 字, 支持 sb/sh/sw
+//   0x0010_0000  64KB   数据存储器, 16K 字, 支持 sb/sh/sw
 //   0x0020_0000  4KB    字符显存, 32 行 x 128 列, 按字节写
 //   0x0021_0000         显示起始行 top_row, 写
 //   0x0021_0004         光标位置 {物理行[4:0], 列[6:0]}, 写; 行号是 32 行环形缓冲里的
@@ -558,8 +558,7 @@ endmodule
 // ----------------------------------------------------------------------
 // 数据存储器 + 外设总线译码
 //
-// 数据存储器是 simple dual-port Block RAM, 读写在上升沿; CPU 的 store 在
-// negedge 进写缓冲, 下一个 posedge 写进 BRAM, 同地址 load 用写缓冲前递.
+// 数据存储器是 64KB LUTRAM, 上升沿读整字, 下降沿按 memop 拼出新字写回.
 // 外设寄存器写在时钟下降沿, 读是组合逻辑, 由 MEM 级的 dmemaddr 直接译码,
 // 下一个下降沿被 WB 采样.
 // ----------------------------------------------------------------------
@@ -617,7 +616,7 @@ module sys_bus #(
                       ADDR_UART_ST = 32'h0070_0004,
                       ADDR_UART_CT = 32'h0070_0008;
 
-    localparam integer DMEM_WORDS = 32768;   // 128KB / 4B
+    localparam integer DMEM_WORDS = 16384;   // 64KB / 4B
 
     // ------------------------------------------------------------------
     // 设备选择
@@ -625,7 +624,7 @@ module sys_bus #(
     // 寄存器再按整字地址精确比较
     // ------------------------------------------------------------------
 
-    wire sel_dmem = (addr[31:20] == 12'h001);      // 0x0010_0000 起 128KB
+    wire sel_dmem = (addr[31:16] == 16'h0010);     // 0x0010_0000 起 64KB
     wire sel_char = (addr[31:16] == 16'h0020);     // 0x0020_0000 起 4KB
 
     wire wr_top  = we & (addr == ADDR_VGA_TOP);
@@ -637,60 +636,43 @@ module sys_bus #(
     wire wr_uart_ctl = we & (addr == ADDR_UART_CT);
 
     // ------------------------------------------------------------------
-    // 数据存储器: 读和写都在上升沿, 推断成 simple dual-port Block RAM
+    // 数据存储器: 64KB, 16K 字, 上升沿读整字, 下降沿按 memop 读改写
     //
-    // CPU 的 store 在 MEM 级的 negedge 才稳定, 所以先在 negedge 把地址/
-    // 数据和写使能收进一个写缓冲, 下一个 posedge 再写进 BRAM. 这样 BRAM
-    // 的读端口和写端口都在上升沿, dmem 不再占 16K 个 RAMD64E.
-    //
-    // 上一条 store 还没写进 BRAM 时, 同地址的 load 用 dmem_rdword_fwd
-    // 直接取写缓冲的数据, 不依赖 BRAM 的 read-during-write 行为. 紧跟着
-    // 的 sb/sh 读改写也从写缓冲取旧字, 所以字节写不会丢.
+    // 64KB 用 LUTRAM 实现约 8K 个 RAMD64E, 加上字符显存、字模和串口 FIFO
+    // 仍在 7A100T 的 19000 个以内; 128KB 会超. 读改写结构和 lab09 相同:
+    // 上升沿读旧字, 下降沿把 sb/sh/sw 拼好的新字写回.
     // ------------------------------------------------------------------
 
-    (* ram_style = "block" *) reg [31:0] dmem [0:DMEM_WORDS-1];
+    (* ram_style = "distributed" *) reg [31:0] dmem [0:DMEM_WORDS-1];
 
     initial begin
         $readmemh(DMEM_INIT_FILE, dmem);
     end
 
-    wire [14:0] dst_idx = addr[16:2];
+    wire [13:0] dst_idx = addr[15:2];
     wire [1:0]  dst_off = addr[1:0];
 
-    reg        dmem_wb_we;
-    reg [14:0] dmem_wb_addr;
-    reg [31:0] dmem_wb_data;
-
     reg [31:0] dmem_rdword;
-    always @(posedge clk) begin
-        if (ld_we_dmem)
-            dmem[ld_addr] <= ld_data;
-        else if (dmem_wb_we)
-            dmem[dmem_wb_addr] <= dmem_wb_data;
+    always @(posedge clk)
         dmem_rdword <= dmem[dst_idx];
-    end
-
-    // store-to-load 前递: 写缓冲里还是上一条 store 时, 同地址直接读它
-    wire [31:0] dmem_rdword_fwd =
-        (dmem_wb_we && (dmem_wb_addr == dst_idx)) ? dmem_wb_data : dmem_rdword;
 
     // 按 memop 从整字中取出要读的字节/半字
     reg [31:0] dmem_rdata;
     always @(*) begin
         case (memop)
-            3'b001:  dmem_rdata = dst_off[1] ? {{16{dmem_rdword_fwd[31]}}, dmem_rdword_fwd[31:16]}
-                                            : {{16{dmem_rdword_fwd[15]}}, dmem_rdword_fwd[15:0]};
-            3'b101:  dmem_rdata = dst_off[1] ? {16'b0, dmem_rdword_fwd[31:16]}
-                                            : {16'b0, dmem_rdword_fwd[15:0]};
-            3'b000:  dmem_rdata = (dst_off == 2'd0) ? {{24{dmem_rdword_fwd[7]}},  dmem_rdword_fwd[7:0]}
-                                : (dst_off == 2'd1) ? {{24{dmem_rdword_fwd[15]}}, dmem_rdword_fwd[15:8]}
-                                : (dst_off == 2'd2) ? {{24{dmem_rdword_fwd[23]}}, dmem_rdword_fwd[23:16]}
-                                                    : {{24{dmem_rdword_fwd[31]}}, dmem_rdword_fwd[31:24]};
-            3'b100:  dmem_rdata = (dst_off == 2'd0) ? {24'b0, dmem_rdword_fwd[7:0]}
-                                : (dst_off == 2'd1) ? {24'b0, dmem_rdword_fwd[15:8]}
-                                : (dst_off == 2'd2) ? {24'b0, dmem_rdword_fwd[23:16]}
-                                                    : {24'b0, dmem_rdword_fwd[31:24]};
-            default: dmem_rdata = dmem_rdword_fwd;
+            3'b001:  dmem_rdata = dst_off[1] ? {{16{dmem_rdword[31]}}, dmem_rdword[31:16]}
+                                            : {{16{dmem_rdword[15]}}, dmem_rdword[15:0]};
+            3'b101:  dmem_rdata = dst_off[1] ? {16'b0, dmem_rdword[31:16]}
+                                            : {16'b0, dmem_rdword[15:0]};
+            3'b000:  dmem_rdata = (dst_off == 2'd0) ? {{24{dmem_rdword[7]}},  dmem_rdword[7:0]}
+                                : (dst_off == 2'd1) ? {{24{dmem_rdword[15]}}, dmem_rdword[15:8]}
+                                : (dst_off == 2'd2) ? {{24{dmem_rdword[23]}}, dmem_rdword[23:16]}
+                                                    : {{24{dmem_rdword[31]}}, dmem_rdword[31:24]};
+            3'b100:  dmem_rdata = (dst_off == 2'd0) ? {24'b0, dmem_rdword[7:0]}
+                                : (dst_off == 2'd1) ? {24'b0, dmem_rdword[15:8]}
+                                : (dst_off == 2'd2) ? {24'b0, dmem_rdword[23:16]}
+                                                    : {24'b0, dmem_rdword[31:24]};
+            default: dmem_rdata = dmem_rdword;
         endcase
     end
 
@@ -699,29 +681,23 @@ module sys_bus #(
     always @(*) begin
         case (memop)
             3'b001, 3'b101:
-                dmem_wdata = dst_off[1] ? {datain[15:0], dmem_rdword_fwd[15:0]}
-                                        : {dmem_rdword_fwd[31:16], datain[15:0]};
+                dmem_wdata = dst_off[1] ? {datain[15:0], dmem_rdword[15:0]}
+                                        : {dmem_rdword[31:16], datain[15:0]};
             3'b000, 3'b100:
-                dmem_wdata = (dst_off == 2'd0) ? {dmem_rdword_fwd[31:8],  datain[7:0]}
-                           : (dst_off == 2'd1) ? {dmem_rdword_fwd[31:16], datain[7:0], dmem_rdword_fwd[7:0]}
-                           : (dst_off == 2'd2) ? {dmem_rdword_fwd[31:24], datain[7:0], dmem_rdword_fwd[15:0]}
-                                               : {datain[7:0], dmem_rdword_fwd[23:0]};
+                dmem_wdata = (dst_off == 2'd0) ? {dmem_rdword[31:8],  datain[7:0]}
+                           : (dst_off == 2'd1) ? {dmem_rdword[31:16], datain[7:0], dmem_rdword[7:0]}
+                           : (dst_off == 2'd2) ? {dmem_rdword[31:24], datain[7:0], dmem_rdword[15:0]}
+                                               : {datain[7:0], dmem_rdword[23:0]};
             default: dmem_wdata = datain;
         endcase
     end
 
-    // CPU store 在 negedge 进写缓冲; 下一个 posedge 由上面的 always 写 BRAM
-    always @(negedge clk) begin
-        if (reset) begin
-            dmem_wb_we   <= 1'b0;
-            dmem_wb_addr <= 15'd0;
-            dmem_wb_data <= 32'd0;
-        end else begin
-            dmem_wb_we   <= we && sel_dmem;
-            dmem_wb_addr <= dst_idx;
-            dmem_wb_data <= dmem_wdata;
-        end
-    end
+    // 加载器写端口优先; CPU 的 sb/sh/sw 读改写照旧
+    always @(negedge clk)
+        if (ld_we_dmem)
+            dmem[ld_addr[13:0]] <= ld_data;
+        else if (we && sel_dmem)
+            dmem[dst_idx] <= dmem_wdata;
 
     // ------------------------------------------------------------------
     // 字符显存: 32 行 x 128 列, CPU 按字节写, VGA 异步读
@@ -1620,7 +1596,7 @@ endmodule
 // 串口硬件加载器
 //
 // 在 negedge cpu_clk 上运行, 地址/数据/写使能更新后保持一个完整周期.
-// imem 和 dmem 都在上升沿写, 加载器信号在上升沿已经稳定; 加载期间 CPU
+// imem 在上升沿写, dmem 在下降沿写, 两者都能看到稳定的值; 加载期间 CPU
 // 被复位, 不会和 CPU 的访问冲突. 正常模式下监听原始串口的 ESC L;
 // 进入后拉高 cpu_hold 复位 CPU, 清空发送和键盘 FIFO, 然后按行接收:
 //   #I / #D        选择指令/数据存储器
@@ -1794,8 +1770,8 @@ module uart_loader (
     assign ld_addr = ld_addr_r;
     assign ld_data = ld_data_r;
 
-    // 当前选择存储器的最后一个字地址
-    wire [14:0] clear_last = sel_dmem ? 15'd32767 : 15'd16383;
+    // 当前选择存储器的最后一个字地址: imem 和 dmem 都是 16K 字
+    wire [14:0] clear_last = 15'd16383;
 
     always @(negedge clk) begin
         // 单周期脉冲默认值

@@ -3,9 +3,9 @@
 // loader_tb.v : uart_loader 的自检 testbench
 //
 // 只例化 uart_rx + uart_loader, 用 115200 的比特率从 rx 送入命令.
-// 存储器用简单模型代替: imem 和 dmem 都在 posedge 写, 和 sys_imem/sys_bus
-// 相同. 加载器在 negedge 改地址/数据/写使能后保持一个完整周期, 上升沿
-// 能看到稳定的值.
+// 存储器用简单模型代替: imem 在 posedge 写, dmem 在 negedge 写, 和
+// sys_imem/sys_bus 相同. 加载器在 negedge 改地址/数据/写使能后保持一个
+// 完整周期, 两种存储器都能看到稳定的值. 两个存储器都是 16K 字.
 //
 // 覆盖: ESC L 进入并拉高 cpu_hold, banner, #I/#D 选择, #C 清零(检查全部
 // 字和写次数), @ 设地址, 8 位十六进制写字, 重复地址覆盖, #R 释放 CPU.
@@ -100,7 +100,7 @@ module loader_tb;
     // 存储器模型: 初始全 1, 便于检查 #C 是否清零
     // --------------------------------------------------------------
     reg [31:0] imem [0:16383];
-    reg [31:0] dmem [0:32767];
+    reg [31:0] dmem [0:16383];
 
     integer imem_wr = 0;
     integer dmem_wr = 0;
@@ -109,7 +109,7 @@ module loader_tb;
     initial begin
         for (k = 0; k < 16384; k = k + 1)
             imem[k] = 32'hFFFF_FFFF;
-        for (k = 0; k < 32768; k = k + 1)
+        for (k = 0; k < 16384; k = k + 1)
             dmem[k] = 32'hFFFF_FFFF;
     end
 
@@ -118,8 +118,11 @@ module loader_tb;
             imem[ld_addr[13:0]] <= ld_data;
             imem_wr = imem_wr + 1;
         end
+    end
+
+    always @(negedge clk) begin
         if (ld_we_dmem) begin
-            dmem[ld_addr] <= ld_data;
+            dmem[ld_addr[13:0]] <= ld_data;
             dmem_wr = dmem_wr + 1;
         end
     end
@@ -266,12 +269,12 @@ module loader_tb;
         repeat (20) @(posedge clk);
         send_str("#C");
         wait_clear;
-        check_int(dmem_wr, 32768, "dmem clear write count");
-        for (i = 0; i < 32768; i = i + 1)
+        check_int(dmem_wr, 16384, "dmem clear write count");
+        for (i = 0; i < 16384; i = i + 1)
             if (dmem[i] !== 32'h0000_0000) begin
                 errors = errors + 1;
                 $display("MISMATCH dmem clear [%0d]=%08h", i, dmem[i]);
-                i = 32768;
+                i = 16384;
             end
 
         // ---------------- 写数据字 ----------------

@@ -33,7 +33,7 @@ SRCS := $(wildcard *.c)
 OBJS := $(SRCS:.c=.o)
 EXEC := main
 
-DMEM_WORDS := 32768
+DMEM_WORDS := 16384
 
 # objcopy -O verilog 的输出按 @字节地址 分段, 这里拆成代码段和数据段两个文件
 #   code=1 输出代码段, code=0 输出数据段

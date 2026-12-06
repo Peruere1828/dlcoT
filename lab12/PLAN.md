@@ -8,7 +8,7 @@
 
 | 项目 | 状态 |
 | :--- | :--- |
-| 硬件 `exp1_system/sys_top.v`、`sys_top.xdc` | 已完成，含 128KB 数据存储器、4KB 显存、VGA、PS/2 键盘、定时器、数码管 |
+| 硬件 `exp1_system/sys_top.v`、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 显存、VGA、PS/2 键盘、串口控制台与加载器、定时器、数码管 |
 | 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成 |
 | 硬件光标 | 已完成，寄存器存物理行，硬件减 `top_row` 换成屏幕行再比较 |
 | Tab、方向键、Home/End/Delete | 已完成，硬件送控制字节，软件在 `readline` 里实现行编辑 |
@@ -86,7 +86,7 @@ lab12/
 | `lab09/exp1_cpu/rv32is.v` | 单周期 RV32I CPU | 与 `rv32ip` 端口相同，可先用来跑通系统 |
 | `lab10/exp1_cpu/rv32ip.v` | 五段流水线 RV32I CPU | 已上板，可直接复用 |
 | `lab08/exp2_dmem/dmem_top.v` | 里面的 `dmem_128k`：32768×32、`addr[16:2]`、按 `memop` 译码字节使能，已上板 | 没有 `$readmemh` 初始化，要补数据段加载；也可以用下面更简单的读改写方案 |
-| `lab09/exp2_board/board_dmem.v` | 4KB 的“上升沿读旧字、下降沿拼新字再写回”结构 | 扩到 32768 字并加 `$readmemh("main_d.hex")`，最省事 |
+| `lab09/exp2_board/board_dmem.v` | 4KB 的“上升沿读旧字、下降沿拼新字再写回”结构 | 扩到 16384 字并加 `$readmemh("main_d.hex")`，最省事 |
 | `lab11/exp1_charterm/charterm_top.v` | `ps2_keyboard`、`vga_ctrl`、`ascii_of`、字模 ROM、光标、70 列行模型 | 终端状态机不用，换成 MMIO + C 软件；Tab 和方向键的按键解析方式可借鉴 |
 | `lab11/exp1_charterm/vga_font.txt` | 256 字符×16 行字模，12 bit 一行 | `$readmemh` 要作为设计源文件加入工程；lab12 已复制现版本，lab11 再改字模时要同步 |
 | `lab09/exp2_board/cpu_top.xdc`、`lab10/exp2_board/cpu_top.xdc` | 25MHz 生成时钟约束 `-edges {1 3 9}` | 改分频参数时要同步改 XDC；lab12 的 CPU 时钟和像素时钟各有一条生成时钟 |
@@ -106,7 +106,7 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 | 地址范围 | 大小 | 设备 | CPU 访问 |
 | :--- | ---: | :--- | :--- |
 | `0x0000_0000`–`0x0000_FFFF` | 64 KiB | 指令存储器，16K 字 | 取指只读 |
-| `0x0010_0000`–`0x0011_FFFF` | 128 KiB | 数据存储器，32K 字 | load/store |
+| `0x0010_0000`–`0x0010_FFFF` | 64 KiB | 数据存储器，16K 字 | load/store |
 | `0x0020_0000`–`0x0020_0FFF` | 4 KiB | 字符显存，32 行×128 列 | 按字节写，可读回调试 |
 | `0x0021_0000` | 4 B | 显示起始行寄存器 | 写 |
 | `0x0021_0004` | 4 B | 光标位置寄存器，可选 | 写 |
@@ -124,7 +124,7 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 - 显示显存的行步长是 128，所以 C 里字符地址为 `(row << 7) + col`，和 `refs/04` 里 `sys.c` 的写法一致；屏幕只显示 30 行×70 列。
 - `0x0020_0000` 和 `0x0021_0000` 的高 12 位相同。现实现对显存按 `addr[31:16] == 16'h0020` 译码，对起始行、光标等寄存器按整字地址精确比较，比只比较 `addr[31:20]` 再拆 `addr[16]` 更直接。
 - 定时器、开关这些只读寄存器直接返回组合值即可；LED、起始行这类只写寄存器用 `always @(posedge clk)` 锁存。
-- 数据存储器必须支持 `sb`、`sh`、`sw`；按 lab08 的教训，FPGA 上 32 位 BRAM 只能整字读写。现实现是 128KB simple dual-port BRAM：`DMEM_WORDS=32768`、`dst_idx=addr[16:2]`，读写在上升沿；CPU 的 store 在 negedge 捕获到写缓冲，下一个 posedge 写进 BRAM，同地址 load 和紧跟的 `sb/sh` 用写缓冲前递。这样 dmem 不再占 16K 个 `RAMD64E`，只占约 32 个 `RAMB36`。加载器也通过同一个上升沿写端口写入，`$readmemh("main_d.hex", dmem)` 负责上电初始化。
+- 数据存储器必须支持 `sb`、`sh`、`sw`；按 lab08 的教训，FPGA 上 32 位 BRAM 只能整字读写。现实现是 64KB LUTRAM：`DMEM_WORDS=16384`、`dst_idx=addr[15:2]`，上升沿读旧字、下降沿按 `memop` 拼出新字写回，加载器也通过同一个下降沿写端口写入，`$readmemh("main_d.hex", dmem)` 负责上电初始化。64KB 约 8K 个 `RAMD64E`，加上字符显存、字模和串口 FIFO 仍在 7A100T 的 19000 个以内；128KB 会超。
 
 ### 3.2 模块划分与文件规划
 
@@ -152,7 +152,7 @@ Vivado 里加入 `sys_top.v`、`rv32ip.v`、`main.hex`、`main_d.hex`、`vga_fon
 | :--- | :--- |
 | `sys_top` | 时钟分频、复位、CPU 与各外设连线 |
 | `imem` | 64 KiB 指令 BRAM，`$readmemh("main.hex")`，上升沿读，PC 在下降沿更新 |
-| `dmem` | 128 KiB 数据 BRAM，读写在上升沿，store 经 negedge 写缓冲写入，同地址 load 前递，`$readmemh("main_d.hex")` |
+| `dmem` | 64 KiB 数据 LUTRAM，上升沿读整字，下降沿按 `memop` 拼出新字写回，`$readmemh("main_d.hex")` |
 | `vga_ctrl` | 640×480@60Hz 时序，25MHz 像素时钟，输出字符行列坐标，从 lab11 移植 |
 | `charmem` | 4096×8 字符显存，CPU 写端口与 VGA 读端口分开 |
 | `ps2_keyboard` | PS/2 同步、奇校验、扫描码 FIFO，从 lab11 移植 |
@@ -245,8 +245,8 @@ CPU 侧接口：
 - 加 `-Wl,--build-id=none`。Ubuntu 22.04 的交叉 GCC 默认生成 `.note.gnu.build-id`，会被链接到地址 0，把 `.text` 推到 `0x24`，导致 ROM 的第一个字不是入口指令。`refs/04` 的示例 Makefile 没有这个选项，容器里要手动补。
 - Makefile 的 hex 生成用了 `strtonum()`，需要 `gawk`。Ubuntu 默认的 `mawk` 会报 `function strtonum never defined`，`riscv32:12` 镜像里已经装了 `gawk`。
 - `-static -mcmodel=medany -nostdlib -nolibc -nostartfiles -Tsections.ld`。
-- 链接脚本把 `.text` 放在 `0x0000_0000`，`.rodata`、`.data`、`.bss` 放在 `0x0010_0000`，栈顶 `0x0011_fffc`，堆从 `ALIGN(1024)` 开始。
-- `entry` 放在 `.text` 最前面，用内联汇编设置 `sp = 0x0011_fffc`，再调用 `main`。`main` 不允许返回，末尾死循环。
+- 链接脚本把 `.text` 放在 `0x0000_0000`，`.rodata`、`.data`、`.bss` 放在 `0x0010_0000`，栈顶 `0x0010_fffc`，堆从 `ALIGN(1024)` 开始。
+- `entry` 放在 `.text` 最前面，用内联汇编设置 `sp = 0x0010_fffc`，再调用 `main`。`main` 不允许返回，末尾死循环。
 - Makefile 用 `objcopy -O verilog` 生成 `main.tmp`，再用两段 awk 分别生成 `main.hex`（代码段）和 `main_d.hex`（数据段），以及 Vivado 用的 `.coe`。
 - 没有硬件乘除法时，把 `mul.c` 里的 `__mulsi3`、`__udivsi3`、`__umodsi3` 一起编译链接，否则 `*`、`/`、`%` 会链接失败。
 
@@ -269,7 +269,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 - `main.hex` 里的 `@` 地址是**字地址**，来自 `(byte_addr % 262144) / 4`。代码段从 `@00000000` 开始，正好对应 `imem[0]`。
 - 数据段起始 `0x0010_0000` 经过 `% 262144` 后是 `@00000000`，不是 `@00004000`。`main_d.hex` 是一个从 0 开始的独立数据镜像，必须用 `$readmemh("main_d.hex", mem)` 装入 dmem 的 0 号单元。
-- `dmem` 按 32768 字（128 KiB）定义，用 `addr[16:2]` 做索引：`0x0010_0000` 映射到 0，`0x0011_FFFC` 映射到 0x7FFF，正好覆盖 128 KiB。不要用 `addr[15:2]`，它会把 0x100000 和 0x110000 两段别名到同一片 64 KiB，数据段和栈会互相覆盖。dmem 的读写在上升沿，store 的 negedge 写缓冲和同地址前递在 `sys_bus` 里实现。
+- `dmem` 按 16384 字（64 KiB）定义，用 `addr[15:2]` 做索引：`0x0010_0000` 映射到 0，`0x0010_FFFC` 映射到 0x3FFF，正好覆盖 64 KiB。`sel_dmem` 用 `addr[31:16] == 16'h0010` 精确选中这一段，0x0011_xxxx 不再别名到 dmem。栈顶随之改到 `0x0010_FFFC`，`entry` 里 `lui sp,0x110` 再 `addi sp,sp,-4`。
 - `imem` 用 `addr[15:2]` 做索引，64 KiB 对应 16384 字。
 - 每次改 C 代码后重新 `make`，并检查 `main.dump` 的前几条指令、`main.hex` 的 `@` 行、`main_d.hex` 是否非空。
 - BRAM IP 如果用手写 `reg` 数组，综合时确认没有推断出 output register；用 IP 核时务必取消 “output register”，否则读数据晚一个周期（`lab00/实验问题指导.md`）。

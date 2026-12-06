@@ -30,7 +30,7 @@ int  main(void);
 /* 程序入口: 设置栈指针后进入 main, main 不会返回 */
 void entry(void)
 {
-    __asm__ volatile ("lui sp, 0x120");
+    __asm__ volatile ("lui sp, 0x110");
     __asm__ volatile ("addi sp, sp, -4");
     main();
 }
