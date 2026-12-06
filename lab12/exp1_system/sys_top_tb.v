@@ -24,6 +24,9 @@ module sys_top_tb;
     reg  [15:0] sw = 16'h0000;
     reg  ps2_clk  = 1'b1;
     reg  ps2_data = 1'b1;
+    reg  uart_txd_in = 1'b1;   // 串口空闲为高, 本 tb 不发串口数据
+    wire uart_rxd_out;
+    wire uart_rts;
 
     wire [7:0]  AN, HEX;
     wire [15:0] LED;
@@ -41,6 +44,10 @@ module sys_top_tb;
         .SW        (sw),
         .PS2_CLK   (ps2_clk),
         .PS2_DATA  (ps2_data),
+        .UART_TXD_IN (uart_txd_in),
+        .UART_RXD_OUT(uart_rxd_out),
+        .UART_CTS  (1'b0),
+        .UART_RTS  (uart_rts),
         .AN        (AN),
         .HEX       (HEX),
         .LED       (LED),
@@ -895,9 +902,10 @@ module sys_top_tb;
         $finish;
     end
 
-    // 超时保护
+    // 超时保护: 加了串口后每个 putch 多一次 STATUS 读和 DATA 写, 软件略慢,
+    // 原 70ms 不够用, 放宽到 200ms (正常跑完约 83ms)
     initial begin
-        #70_000_000;
+        #200_000_000;
         $display("TEST FAILED: timeout");
         $finish;
     end

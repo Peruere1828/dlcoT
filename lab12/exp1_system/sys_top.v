@@ -30,6 +30,14 @@
 //   0x0050_0000         拨动开关 SW[15:0], 只读
 //   0x0060_0000         LED[14:0], 写
 //   0x0060_0004         数码管调试值, 写
+//   0x0070_0000         串口数据, 写低 8 位发送, 读低 8 位是最近收到的原始字节
+//   0x0070_0004         串口状态: bit0 键盘有数据, bit1 发送满, bit2 键盘溢出,
+//                       bit3 接收帧错误(粘滞), bit4 收到过字节(粘滞)
+//   0x0070_0008         串口控制: bit0 并入键盘使能(复位 1), bit1 清发送 FIFO,
+//                       bit2 清粘滞标志
+//
+// 串口 115200 8N1, 接 J6 USB-UART. 硬件加载器一直监听原始串口, 收到 ESC L
+// 就复位 CPU 并接管指令/数据存储器写端口, 协议见 uart_loader 的注释.
 //
 // 时钟: 100MHz 四分频, CPU 与 VGA 都用 25MHz. CPU 时钟为 10ns 高的脉冲,
 // VGA 像素时钟为 50% 占空比, 两者同源, 显存按异步读处理, 不需要跨时钟域.
@@ -47,6 +55,10 @@ module sys_top #(
     input  wire [15:0] SW,
     input  wire        PS2_CLK,
     input  wire        PS2_DATA,
+    input  wire        UART_TXD_IN,    // PC -> FPGA, C4
+    output wire        UART_RXD_OUT,   // FPGA -> PC, D4
+    input  wire        UART_CTS,       // D3, 未使用
+    output wire        UART_RTS,       // E5, 始终为 1
     output wire [7:0]  AN,
     output wire [7:0]  HEX,
     output wire [15:0] LED,
@@ -110,7 +122,12 @@ module sys_top #(
     always @(negedge cpu_clk)
         cpu_rst_sync <= {cpu_rst_sync[0], reset_raw};
 
-    wire cpu_reset = cpu_rst_sync[1];
+    // 外设使用这个同步复位; 加载器只额外复位 CPU, 自身和串口继续运行
+    wire sys_reset_cpu_clk = cpu_rst_sync[1];
+    wire loader_cpu_hold;
+
+    // CPU_RESETN/BTNC 复位, 或加载器要求保持 CPU 复位
+    wire cpu_reset = sys_reset_cpu_clk | loader_cpu_hold;
 
     // 像素时钟域的复位
     reg [1:0] pclk_rst_sync;
@@ -119,6 +136,95 @@ module sys_top #(
         pclk_rst_sync <= {pclk_rst_sync[0], reset_raw};
 
     wire vga_reset = pclk_rst_sync[1];
+
+    // ------------------------------------------------------------------
+    // 串口控制台与硬件加载器
+    //
+    // 全部逻辑跑在 25MHz 的 cpu_clk 上: 位周期 25MHz/115200 = 217.01 个
+    // 时钟, 取 217, 帧误差不到千分之一位. 接收在每位中间取 104/108/112
+    // 三个采样点多数表决; 发送用 217 分频, 8N1, 空闲为高.
+    //
+    // 串口收到的字节并入键盘 FIFO, 软件用 getchar() 就能读; 写
+    // UART_DATA 进入 4096 字节发送 FIFO. 加载器一直监听原始串口, 看到
+    // ESC L 就拉高 cpu_hold 接管存储器写端口, 与软件无关, 所以程序跑飞
+    // 后也能重新装载.
+    // ------------------------------------------------------------------
+
+    wire [7:0] uart_rx_data;
+    wire       uart_rx_valid;
+    wire       uart_rx_fe;
+    wire       uart_tx_line;
+    wire       uart_tx_full;
+    wire       uart_tx_push_cpu;
+    wire [7:0] uart_tx_data_cpu;
+    wire       uart_tx_flush_cpu;
+    wire       uart_console_enable;
+
+    wire       uart_key_push;
+    wire [7:0] uart_key_ch;
+
+    wire       ld_tx_push;
+    wire [7:0] ld_tx_data;
+    wire       ld_tx_flush;
+    wire       kbd_flush;
+
+    wire       ld_we_imem;
+    wire       ld_we_dmem;
+    wire [14:0] ld_addr;
+    wire [31:0] ld_data;
+
+    uart_rx u_uart_rx (
+        .clk         (cpu_clk),
+        .reset       (sys_reset_cpu_clk),
+        .rx          (UART_TXD_IN),
+        .data        (uart_rx_data),
+        .valid       (uart_rx_valid),
+        .frame_error (uart_rx_fe)
+    );
+
+    uart_tx u_uart_tx (
+        .clk       (cpu_clk),
+        .reset     (sys_reset_cpu_clk),
+        .flush     (ld_tx_flush | uart_tx_flush_cpu),
+        .push      (ld_tx_push | uart_tx_push_cpu),
+        .push_data (ld_tx_push ? ld_tx_data : uart_tx_data_cpu),
+        .full      (uart_tx_full),
+        .tx        (uart_tx_line)
+    );
+
+    // 加载器占着 CPU 或软件关掉控制台时不把串口字节并入键盘
+    wire uart_key_en = uart_console_enable & ~loader_cpu_hold;
+
+    uart_keymap u_keymap (
+        .clk      (cpu_clk),
+        .reset    (sys_reset_cpu_clk),
+        .enable   (uart_key_en),
+        .rx_data  (uart_rx_data),
+        .rx_valid (uart_rx_valid),
+        .push     (uart_key_push),
+        .ch       (uart_key_ch)
+    );
+
+    uart_loader u_loader (
+        .clk         (cpu_clk),
+        .reset       (sys_reset_cpu_clk),
+        .rx_data     (uart_rx_data),
+        .rx_valid    (uart_rx_valid),
+        .tx_full     (uart_tx_full),
+        .tx_push     (ld_tx_push),
+        .tx_data     (ld_tx_data),
+        .tx_flush    (ld_tx_flush),
+        .cpu_hold    (loader_cpu_hold),
+        .kbd_flush   (kbd_flush),
+        .ld_we_imem  (ld_we_imem),
+        .ld_we_dmem  (ld_we_dmem),
+        .ld_addr     (ld_addr),
+        .ld_data     (ld_data)
+    );
+
+    assign UART_RXD_OUT = uart_tx_line;
+    assign UART_RTS     = 1'b1;
+    // UART_CTS 不使用, 保持未连接
 
     // ------------------------------------------------------------------
     // CPU 与总线
@@ -145,11 +251,15 @@ module sys_top #(
         .dbgdata      ()
     );
 
-    // 指令存储器: 与 CPU 共用 cpu_clk, 上升沿按 PC 读出, 下降沿由 IF/ID 采样
+    // 指令存储器: 与 CPU 共用 cpu_clk, 上升沿按 PC 读出, 下降沿由 IF/ID 采样.
+    // 加载器在下降沿通过独立写端口写入, 不干扰 CPU 的读.
     sys_imem u_imem (
-        .clk  (cpu_clk),
-        .addr (imemaddr),
-        .dout (imemdataout)
+        .clk     (cpu_clk),
+        .addr    (imemaddr),
+        .dout    (imemdataout),
+        .ld_we   (ld_we_imem),
+        .ld_addr (ld_addr[13:0]),
+        .ld_data (ld_data)
     );
 
     // 毫秒定时器在 100MHz 时钟域
@@ -160,9 +270,11 @@ module sys_top #(
         .ms    (ms_cnt)
     );
 
-    // 键盘: PS/2 帧接收 + 扫描码转 ASCII
+    // 键盘: PS/2 帧接收 + 扫描码转 ASCII; 串口字节也并入同一个 FIFO
     wire [7:0] kbd_ch;
     wire       kbd_push;
+    wire [7:0] kbd_ch_ps2;
+    wire       kbd_push_ps2;
     wire       kbd_shift, kbd_ready, kbd_ovf;
 
     ps2_ascii u_ps2 (
@@ -170,12 +282,16 @@ module sys_top #(
         .reset    (cpu_reset),
         .ps2_clk  (PS2_CLK),
         .ps2_data (PS2_DATA),
-        .push     (kbd_push),
-        .ch       (kbd_ch),
+        .push     (kbd_push_ps2),
+        .ch       (kbd_ch_ps2),
         .shift    (kbd_shift),
         .ready    (kbd_ready),
         .overflow (kbd_ovf)
     );
+
+    // 两个来源同一周期到达时 PS/2 优先, 这种情况极少, 丢一个串口字符可接受
+    assign kbd_push = kbd_push_ps2 | uart_key_push;
+    assign kbd_ch   = kbd_push_ps2 ? kbd_ch_ps2 : uart_key_ch;
 
     // 外设与总线译码
     wire [4:0]  top_row;
@@ -186,23 +302,35 @@ module sys_top #(
     wire [7:0]  vga_char;
 
     sys_bus u_bus (
-        .clk        (cpu_clk),
-        .reset      (cpu_reset),
-        .addr       (dmemaddr),
-        .datain     (dmemdatain),
-        .we         (dmemwe),
-        .memop      (dmemop),
-        .dataout    (dmemdataout),
-        .vga_addr   (vga_char_addr),
-        .vga_char   (vga_char),
-        .kbd_ch     (kbd_ch),
-        .kbd_push   (kbd_push),
-        .ms_cnt     (ms_cnt),
-        .sw         (SW),
-        .top_row    (top_row),
-        .cursor     (cursor),
-        .led        (led_reg),
-        .dbg        (dbg_value)
+        .clk          (cpu_clk),
+        .reset        (sys_reset_cpu_clk),
+        .addr         (dmemaddr),
+        .datain       (dmemdatain),
+        .we           (dmemwe),
+        .memop        (dmemop),
+        .dataout      (dmemdataout),
+        .vga_addr     (vga_char_addr),
+        .vga_char     (vga_char),
+        .kbd_ch       (kbd_ch),
+        .kbd_push     (kbd_push),
+        .kbd_flush    (kbd_flush),
+        .ms_cnt       (ms_cnt),
+        .sw           (SW),
+        .top_row      (top_row),
+        .cursor       (cursor),
+        .led          (led_reg),
+        .dbg          (dbg_value),
+        .uart_rx_data       (uart_rx_data),
+        .uart_rx_valid      (uart_rx_valid),
+        .uart_rx_frame_error(uart_rx_fe),
+        .uart_tx_full       (uart_tx_full),
+        .uart_tx_push       (uart_tx_push_cpu),
+        .uart_tx_data       (uart_tx_data_cpu),
+        .uart_tx_flush      (uart_tx_flush_cpu),
+        .uart_console_enable(uart_console_enable),
+        .ld_we_dmem   (ld_we_dmem),
+        .ld_addr      (ld_addr),
+        .ld_data      (ld_data)
     );
 
     // ------------------------------------------------------------------
@@ -350,18 +478,24 @@ endmodule
 
 
 // ----------------------------------------------------------------------
-// 指令存储器: 64KB, 16K 字, 同步读
+// 指令存储器: 64KB, 16K 字, 同步读, 加载器在下降沿写
 // 读沿取上升沿: PC 在上一个下降沿稳定, 上升沿读出, 再由下降沿的 IF/ID 采样
+// 写沿取下降沿: 加载器在下降沿先把地址/数据/写使能准备好, 存储器看到的是
+// 上一个下降沿的值, 因此一个 negedge 写一个字, 不会和 CPU 的读冲突.
+// 两个端口都带寄存器, 综合后仍是 block RAM.
 // ----------------------------------------------------------------------
 module sys_imem(
     input  wire        clk,
     input  wire [31:0] addr,
-    output reg  [31:0] dout
+    output reg  [31:0] dout,
+    input  wire        ld_we,
+    input  wire [13:0] ld_addr,
+    input  wire [31:0] ld_data
 );
 
     localparam integer IMEM_WORDS = 16384;   // 64KB / 4B
 
-    (* rom_style = "block" *) reg [31:0] mem [0:IMEM_WORDS-1];
+    (* ram_style = "block" *) reg [31:0] mem [0:IMEM_WORDS-1];
 
     initial begin
         $readmemh("main.hex", mem);
@@ -369,6 +503,10 @@ module sys_imem(
 
     always @(posedge clk)
         dout <= mem[addr[15:2]];
+
+    always @(negedge clk)
+        if (ld_we)
+            mem[ld_addr] <= ld_data;
 
 endmodule
 
@@ -427,6 +565,7 @@ module sys_bus(
     // 键盘
     input  wire [7:0]  kbd_ch,
     input  wire        kbd_push,
+    input  wire        kbd_flush,
     // 定时器
     input  wire [31:0] ms_cnt,
     // 板上 I/O
@@ -434,7 +573,20 @@ module sys_bus(
     output wire [4:0]  top_row,
     output wire [11:0] cursor,
     output wire [15:0] led,
-    output wire [31:0] dbg
+    output wire [31:0] dbg,
+    // 串口
+    input  wire [7:0]  uart_rx_data,
+    input  wire        uart_rx_valid,
+    input  wire        uart_rx_frame_error,
+    input  wire        uart_tx_full,
+    output reg         uart_tx_push,
+    output reg  [7:0]  uart_tx_data,
+    output reg         uart_tx_flush,
+    output wire        uart_console_enable,
+    // 加载器写数据存储器
+    input  wire        ld_we_dmem,
+    input  wire [14:0] ld_addr,
+    input  wire [31:0] ld_data
 );
 
     localparam [31:0] ADDR_VGA_TOP = 32'h0021_0000,
@@ -445,7 +597,10 @@ module sys_bus(
                       ADDR_TIMER   = 32'h0040_0000,
                       ADDR_SW      = 32'h0050_0000,
                       ADDR_LED     = 32'h0060_0000,
-                      ADDR_DBG     = 32'h0060_0004;
+                      ADDR_DBG     = 32'h0060_0004,
+                      ADDR_UART_DAT= 32'h0070_0000,
+                      ADDR_UART_ST = 32'h0070_0004,
+                      ADDR_UART_CT = 32'h0070_0008;
 
     localparam integer DMEM_WORDS = 32768;   // 128KB / 4B
 
@@ -463,6 +618,8 @@ module sys_bus(
     wire wr_led  = we & (addr == ADDR_LED);
     wire wr_dbg  = we & (addr == ADDR_DBG);
     wire kbd_pop = we & (addr == ADDR_KBD_POP);
+    wire wr_uart_dat = we & (addr == ADDR_UART_DAT);
+    wire wr_uart_ctl = we & (addr == ADDR_UART_CT);
 
     // ------------------------------------------------------------------
     // 数据存储器: 上升沿读整字, 下降沿按 memop 读改写
@@ -517,8 +674,11 @@ module sys_bus(
         endcase
     end
 
+    // 加载器写端口优先; CPU 的 sb/sh/sw 读改写照旧
     always @(negedge clk)
-        if (we && sel_dmem)
+        if (ld_we_dmem)
+            dmem[ld_addr] <= ld_data;
+        else if (we && sel_dmem)
             dmem[dst_idx] <= dmem_wdata;
 
     // ------------------------------------------------------------------
@@ -549,51 +709,114 @@ module sys_bus(
     reg [14:0] led_r;
     reg [31:0] dbg_r;
 
-    // 键盘 FIFO: 16 项, 队首不出队, 写弹出寄存器才出队
-    localparam integer KFIFO_DEPTH = 16;
+    // 键盘 FIFO: 64 项, 容纳串口一次粘贴的一串字符; 队首不出队, 写弹出寄存器才出队
+    localparam integer KFIFO_DEPTH = 64;
     reg [7:0]  kfifo [0:KFIFO_DEPTH-1];
-    reg [3:0]  kfifo_wptr, kfifo_rptr;
+    reg [5:0]  kfifo_wptr, kfifo_rptr;
     reg        kbd_overflow;
 
     wire kbd_valid = (kfifo_wptr != kfifo_rptr);
-    wire kbd_full  = ((kfifo_wptr + 4'd1) == kfifo_rptr);
-    wire kbd_accept = kbd_push && (~kbd_full | kbd_pop);
+    wire kbd_full  = ((kfifo_wptr + 6'd1) == kfifo_rptr);
+    wire kbd_accept = kbd_push && ~kbd_flush && (~kbd_full | kbd_pop);
+
+    // 串口控制寄存器与粘滞标志
+    reg        uart_en;
+    reg [7:0]  uart_rx_byte;
+    reg        uart_rx_seen;
+    reg        uart_rx_fe_st;
+    reg        uart_tx_push_r;
+    reg [7:0]  uart_tx_data_r;
+    reg        uart_tx_flush_r;
+
+    assign uart_console_enable = uart_en;
+    assign uart_tx_push        = uart_tx_push_r;
+    assign uart_tx_data        = uart_tx_data_r;
+    assign uart_tx_flush       = uart_tx_flush_r;
 
     initial begin
         top_row_r    = 5'd0;
         cursor_r     = 12'd0;
         led_r        = 15'd0;
         dbg_r        = 32'd0;
-        kfifo_wptr   = 4'd0;
-        kfifo_rptr   = 4'd0;
+        kfifo_wptr   = 6'd0;
+        kfifo_rptr   = 6'd0;
         kbd_overflow = 1'b0;
+        uart_en         = 1'b1;
+        uart_rx_byte    = 8'd0;
+        uart_rx_seen    = 1'b0;
+        uart_rx_fe_st   = 1'b0;
+        uart_tx_push_r  = 1'b0;
+        uart_tx_data_r  = 8'd0;
+        uart_tx_flush_r = 1'b0;
     end
 
     always @(negedge clk) begin
+        // 发送脉冲和清空脉冲都是单周期
+        uart_tx_push_r  <= 1'b0;
+        uart_tx_flush_r <= 1'b0;
+
         if (reset) begin
             top_row_r    <= 5'd0;
             cursor_r     <= 12'd0;
             led_r        <= 15'd0;
             dbg_r        <= 32'd0;
-            kfifo_wptr   <= 4'd0;
-            kfifo_rptr   <= 4'd0;
+            kfifo_wptr   <= 6'd0;
+            kfifo_rptr   <= 6'd0;
             kbd_overflow <= 1'b0;
+            uart_en         <= 1'b1;
+            uart_rx_byte    <= 8'd0;
+            uart_rx_seen    <= 1'b0;
+            uart_rx_fe_st   <= 1'b0;
+            uart_tx_data_r  <= 8'd0;
         end else begin
             if (wr_top) top_row_r <= datain[4:0];
             if (wr_cur) cursor_r  <= datain[11:0];
             if (wr_led) led_r     <= datain[14:0];
             if (wr_dbg) dbg_r     <= datain;
 
-            if (kbd_accept) begin
-                kfifo[kfifo_wptr] <= kbd_ch;
-                kfifo_wptr        <= kfifo_wptr + 1'b1;
+            // 串口数据寄存器: 写低 8 位发送; 读低 8 位是最近收到的原始字节
+            if (wr_uart_dat) begin
+                uart_tx_push_r <= 1'b1;
+                uart_tx_data_r <= datain[7:0];
             end
 
-            if (kbd_push && kbd_full && ~kbd_pop)
-                kbd_overflow <= 1'b1;
+            // 控制寄存器 bit0 使能, bit1 清空发送 FIFO, bit2 清粘滞标志
+            if (wr_uart_ctl) begin
+                uart_en <= datain[0];
+                if (datain[1])
+                    uart_tx_flush_r <= 1'b1;
+                if (datain[2]) begin
+                    uart_rx_seen    <= 1'b0;
+                    uart_rx_fe_st   <= 1'b0;
+                    kbd_overflow    <= 1'b0;
+                end
+            end
 
-            if (kbd_pop && kbd_valid)
-                kfifo_rptr <= kfifo_rptr + 1'b1;
+            // 键盘 FIFO: 加载器拉高 kbd_flush 时清空并暂停写入
+            if (kbd_flush) begin
+                kfifo_wptr   <= 6'd0;
+                kfifo_rptr   <= 6'd0;
+                kbd_overflow <= 1'b0;
+            end else begin
+                if (kbd_accept) begin
+                    kfifo[kfifo_wptr] <= kbd_ch;
+                    kfifo_wptr        <= kfifo_wptr + 6'd1;
+                end
+
+                if (kbd_push && kbd_full && ~kbd_pop)
+                    kbd_overflow <= 1'b1;
+
+                if (kbd_pop && kbd_valid)
+                    kfifo_rptr <= kfifo_rptr + 6'd1;
+            end
+
+            // 接收字节与粘滞标志
+            if (uart_rx_valid) begin
+                uart_rx_byte <= uart_rx_data;
+                uart_rx_seen <= 1'b1;
+            end
+            if (uart_rx_frame_error)
+                uart_rx_fe_st <= 1'b1;
         end
     end
 
@@ -621,6 +844,10 @@ module sys_bus(
                 ADDR_TIMER:   dataout = ms_cnt;
                 ADDR_SW:      dataout = {16'b0, sw};
                 ADDR_DBG:     dataout = dbg_r;
+                ADDR_UART_DAT:dataout = {24'b0, uart_rx_byte};
+                ADDR_UART_ST: dataout = {27'b0, uart_rx_seen, uart_rx_fe_st,
+                                         kbd_overflow, uart_tx_full, kbd_valid};
+                ADDR_UART_CT: dataout = {31'b0, uart_en};
                 default:      dataout = 32'b0;
             endcase
         end
@@ -978,5 +1205,769 @@ module vga_ctrl(
     assign v_addr   = v_valid ? (y_cnt - 10'd36)  : 10'd0;
     assign char_col = ccol;
     assign pix_col  = cpix;
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 串口接收: 115200 8N1, 25MHz 时钟下每位 217 个周期
+//
+// 输入经 3 级同步, 检测起始位下降沿后启动 217 分频. 每一位在 104/108/112
+// 三个偏移采样并多数表决, 抗毛刺. 起始位表决为 1 或者停止位为 0 都产生
+// 单周期 frame_error; 正常帧结束时 data 有效, valid 拉高一个周期.
+// ----------------------------------------------------------------------
+module uart_rx #(
+    parameter integer CLK_PER_BIT = 217
+) (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       rx,
+    output reg  [7:0] data,
+    output reg        valid,
+    output reg        frame_error
+);
+
+    localparam integer T_S1  = 104;
+    localparam integer T_S2  = 108;
+    localparam integer T_S3  = 112;
+    localparam integer T_END = CLK_PER_BIT - 1;   // 216
+
+    reg [2:0] rx_sync;
+    reg       rx_prev;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            rx_sync <= 3'b111;
+            rx_prev <= 1'b1;
+        end else begin
+            rx_sync <= {rx_sync[1:0], rx};
+            rx_prev <= rx_sync[2];
+        end
+    end
+
+    wire rx_s  = rx_sync[2];
+    wire start = rx_prev & ~rx_s;
+
+    reg [7:0] t;          // 位内计数, 0..216
+    reg [3:0] bit_idx;    // 0 起始位, 1..8 数据位, 9 停止位
+    reg [7:0] sh;         // 接收移位寄存器
+    reg [2:0] rx_smp;     // 三个采样点
+    reg       active;
+
+    // 多数表决: 三个采样点中至少两个为 1
+    wire maj = (rx_smp[0] & rx_smp[1]) |
+               (rx_smp[1] & rx_smp[2]) |
+               (rx_smp[0] & rx_smp[2]);
+
+    // 停止位在 T_S3 当拍就要判决, 此时第三个采样还没写进 rx_smp,
+    // 用当前 rx_s 和已采到的两个点一起表决
+    wire maj_now = (rx_smp[0] & rx_smp[1]) |
+                   (rx_smp[1] & rx_s) |
+                   (rx_smp[0] & rx_s);
+
+    always @(posedge clk) begin
+        valid       <= 1'b0;
+        frame_error <= 1'b0;
+        if (reset) begin
+            t       <= 8'd0;
+            bit_idx <= 4'd0;
+            sh      <= 8'd0;
+            rx_smp  <= 3'b000;
+            active  <= 1'b0;
+            data    <= 8'd0;
+        end else if (!active) begin
+            if (start) begin
+                active  <= 1'b1;
+                t       <= 8'd0;
+                bit_idx <= 4'd0;
+                sh      <= 8'd0;
+                rx_smp  <= 3'b000;
+            end
+        end else begin
+            if (t == T_S1)
+                rx_smp[0] <= rx_s;
+            else if (t == T_S2)
+                rx_smp[1] <= rx_s;
+            else if (t == T_S3)
+                rx_smp[2] <= rx_s;
+
+            if ((bit_idx == 4'd9) && (t == T_S3)) begin
+                // 停止位在中间判决, 立即回到空闲, 给背靠背的下一个起始位
+                // 留出半个位的时间去检测下降沿
+                if (maj_now) begin
+                    data  <= sh;
+                    valid <= 1'b1;
+                end else begin
+                    frame_error <= 1'b1;
+                end
+                active <= 1'b0;
+                t      <= 8'd0;
+            end else if (t == T_END) begin
+                t <= 8'd0;
+                if (bit_idx == 4'd0) begin
+                    // 起始位必须是 0, 否则是假起始
+                    if (!maj) begin
+                        bit_idx <= 4'd1;
+                    end else begin
+                        frame_error <= 1'b1;
+                        active      <= 1'b0;
+                    end
+                    rx_smp <= 3'b000;
+                end else if (bit_idx <= 4'd8) begin
+                    // 数据位 LSB 在前
+                    sh <= {maj, sh[7:1]};
+                    if (bit_idx == 4'd8)
+                        bit_idx <= 4'd9;
+                    else
+                        bit_idx <= bit_idx + 4'd1;
+                    rx_smp <= 3'b000;
+                end else begin
+                    // 停止位(正常不会走到这里, 已在 T_S3 提前判决)
+                    if (maj) begin
+                        data  <= sh;
+                        valid <= 1'b1;
+                    end else begin
+                        frame_error <= 1'b1;
+                    end
+                    active <= 1'b0;
+                end
+            end else begin
+                t <= t + 8'd1;
+            end
+        end
+    end
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 串口发送: 4096 字节同步 FIFO, 115200 8N1, 空闲为高
+//
+// 写口在上升沿入队, 读口把队首字节装进移位寄存器后按 217 个周期一位
+// 发送: 起始位 0, 8 位数据 LSB 在前, 停止位 1. flush 清空 FIFO 并中止
+// 当前字节, 输出立即回到高电平.
+// ----------------------------------------------------------------------
+module uart_tx #(
+    parameter integer CLK_PER_BIT = 217
+) (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       flush,
+    input  wire       push,
+    input  wire [7:0] push_data,
+    output wire       full,
+    output wire       tx
+);
+
+    localparam integer FIFO_AW    = 12;
+    localparam integer FIFO_DEPTH = 4096;
+
+    (* ram_style = "block" *) reg [7:0] fifo [0:FIFO_DEPTH-1];
+    reg [FIFO_AW-1:0] wptr;
+    reg [FIFO_AW-1:0] rptr;
+    reg [FIFO_AW:0]   count;
+
+    reg       tx_r;
+    reg [8:0] shift;
+    reg [7:0] tick;
+    reg [3:0] sym;
+    reg       busy;
+
+    assign full = (count == (1 << FIFO_AW));
+
+    wire do_push = push && (count != (1 << FIFO_AW));
+    wire do_read = ~busy && (count != 0);
+
+    assign tx = tx_r;
+
+    always @(posedge clk) begin
+        if (reset) begin
+            wptr  <= {FIFO_AW{1'b0}};
+            rptr  <= {FIFO_AW{1'b0}};
+            count <= {(FIFO_AW+1){1'b0}};
+            tx_r  <= 1'b1;
+            shift <= 9'h1FF;
+            tick  <= 8'd0;
+            sym   <= 4'd0;
+            busy  <= 1'b0;
+        end else if (flush) begin
+            // 清空 FIFO 并中止当前字节, 线路回到空闲高电平
+            wptr  <= {FIFO_AW{1'b0}};
+            rptr  <= {FIFO_AW{1'b0}};
+            count <= {(FIFO_AW+1){1'b0}};
+            tx_r  <= 1'b1;
+            tick  <= 8'd0;
+            sym   <= 4'd0;
+            busy  <= 1'b0;
+        end else begin
+            if (do_push) begin
+                fifo[wptr] <= push_data;
+                wptr       <= wptr + 1'b1;
+            end
+
+            if (busy) begin
+                if (tick == CLK_PER_BIT - 1) begin
+                    tick <= 8'd0;
+                    if (sym == 4'd9) begin
+                        busy <= 1'b0;
+                        tx_r <= 1'b1;
+                    end else begin
+                        tx_r  <= shift[0];
+                        shift <= {1'b1, shift[8:1]};
+                        sym   <= sym + 4'd1;
+                    end
+                end else begin
+                    tick <= tick + 8'd1;
+                end
+            end else if (count != 0) begin
+                // 装载队首字节, 发送起始位; sh[8] 放停止位
+                shift <= {1'b1, fifo[rptr]};
+                rptr  <= rptr + 1'b1;
+                tx_r  <= 1'b0;
+                tick  <= 8'd0;
+                sym   <= 4'd0;
+                busy  <= 1'b1;
+            end
+
+            if (do_push && !do_read)
+                count <= count + 1'b1;
+            else if (!do_push && do_read)
+                count <= count - 1'b1;
+        end
+    end
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 串口字节 -> 键盘控制码
+//
+// 可打印字符直接通过; 回车/换行统一成 0x0A, Backspace 0x08, Tab 0x09;
+// 终端里的 Ctrl+A/C/E/L/U 映射成软件自定义的 0x81/0x83/0x85/0x8C/0x95;
+// ESC [ ... 与 ESC O ... 解析成方向键/Home/End/Delete, 未知序列丢弃.
+// reset 或 enable=0 清空解析状态; 状态机带字节计数, 不会卡死.
+// ----------------------------------------------------------------------
+module uart_keymap (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       enable,
+    input  wire [7:0] rx_data,
+    input  wire       rx_valid,
+    output reg        push,
+    output reg  [7:0] ch
+);
+
+    localparam [1:0] K_NORM = 2'd0,
+                     K_ESC  = 2'd1,
+                     K_CSI  = 2'd2,
+                     K_SS3  = 2'd3;
+
+    reg [1:0] st;
+    reg [3:0] esc_cnt;
+    reg [3:0] param;
+    reg       has_param;
+
+    always @(posedge clk) begin
+        push <= 1'b0;
+        if (reset || !enable) begin
+            st        <= K_NORM;
+            esc_cnt   <= 4'd0;
+            param     <= 4'd0;
+            has_param <= 1'b0;
+        end else if (rx_valid) begin
+            case (st)
+            K_NORM: begin
+                if (rx_data == 8'h1B) begin
+                    st <= K_ESC;
+                end else if ((rx_data >= 8'h20) && (rx_data <= 8'h7E)) begin
+                    push <= 1'b1;
+                    ch   <= rx_data;
+                end else begin
+                    case (rx_data)
+                        8'h0D, 8'h0A: begin push <= 1'b1; ch <= 8'h0A; end
+                        8'h08, 8'h7F: begin push <= 1'b1; ch <= 8'h08; end
+                        8'h09:        begin push <= 1'b1; ch <= 8'h09; end
+                        8'h01:        begin push <= 1'b1; ch <= 8'h81; end
+                        8'h03:        begin push <= 1'b1; ch <= 8'h83; end
+                        8'h05:        begin push <= 1'b1; ch <= 8'h85; end
+                        8'h0C:        begin push <= 1'b1; ch <= 8'h8C; end
+                        8'h15:        begin push <= 1'b1; ch <= 8'h95; end
+                        default: ;
+                    endcase
+                end
+            end
+
+            K_ESC: begin
+                esc_cnt <= 4'd0;
+                if (rx_data == 8'h5B) begin          // '['
+                    st        <= K_CSI;
+                    param     <= 4'd0;
+                    has_param <= 1'b0;
+                end else if (rx_data == 8'h4F) begin // 'O'
+                    st <= K_SS3;
+                end else begin
+                    st <= K_NORM;                     // 其它 ESC 序列丢弃
+                end
+            end
+
+            K_CSI: begin
+                esc_cnt <= esc_cnt + 4'd1;
+                if ((rx_data >= 8'h30) && (rx_data <= 8'h3F)) begin
+                    // 参数区: 只记第一个数字, 后续数字/分号忽略
+                    if (!has_param && (rx_data >= 8'h30) && (rx_data <= 8'h39)) begin
+                        param     <= rx_data[3:0];
+                        has_param <= 1'b1;
+                    end
+                end else if (rx_data == 8'h41) begin  // A Up
+                    push <= 1'b1; ch <= 8'h11; st <= K_NORM;
+                end else if (rx_data == 8'h42) begin  // B Down
+                    push <= 1'b1; ch <= 8'h12; st <= K_NORM;
+                end else if (rx_data == 8'h43) begin  // C Right
+                    push <= 1'b1; ch <= 8'h13; st <= K_NORM;
+                end else if (rx_data == 8'h44) begin  // D Left
+                    push <= 1'b1; ch <= 8'h14; st <= K_NORM;
+                end else if (rx_data == 8'h48) begin  // H Home
+                    push <= 1'b1; ch <= 8'h01; st <= K_NORM;
+                end else if (rx_data == 8'h46) begin  // F End
+                    push <= 1'b1; ch <= 8'h05; st <= K_NORM;
+                end else if (rx_data == 8'h7E) begin  // '~'
+                    if ((param == 4'd1) || (param == 4'd7))
+                        begin push <= 1'b1; ch <= 8'h01; end
+                    else if ((param == 4'd4) || (param == 4'd8))
+                        begin push <= 1'b1; ch <= 8'h05; end
+                    else if (param == 4'd3)
+                        begin push <= 1'b1; ch <= 8'h7F; end
+                    else
+                        push <= 1'b0;
+                    st <= K_NORM;
+                end else if (rx_data >= 8'h40) begin  // 其它结束字节, 丢弃
+                    st <= K_NORM;
+                end else if (esc_cnt >= 4'd6) begin
+                    st <= K_NORM;                     // 防止卡死
+                end else begin
+                    // 中间字节/空格, 继续等结束字节
+                end
+            end
+
+            K_SS3: begin
+                case (rx_data)
+                    8'h41: begin push <= 1'b1; ch <= 8'h11; end  // A Up
+                    8'h42: begin push <= 1'b1; ch <= 8'h12; end  // B Down
+                    8'h43: begin push <= 1'b1; ch <= 8'h13; end  // C Right
+                    8'h44: begin push <= 1'b1; ch <= 8'h14; end  // D Left
+                    8'h48: begin push <= 1'b1; ch <= 8'h01; end  // H Home
+                    8'h46: begin push <= 1'b1; ch <= 8'h05; end  // F End
+                    default: ;
+                endcase
+                st <= K_NORM;
+            end
+
+            default: st <= K_NORM;
+            endcase
+        end
+    end
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 串口硬件加载器
+//
+// 在 negedge cpu_clk 上运行, 这样写存储器的地址/数据/写使能在 negedge
+// 更新, 存储器在同一个 negedge 看到的是上一次的值, 正好稳定一个完整
+// CPU 周期. 正常模式下监听原始串口的 ESC L; 进入后拉高 cpu_hold 复位
+// CPU, 清空发送和键盘 FIFO, 然后按行接收:
+//   #I / #D        选择指令/数据存储器
+//   #C             清零当前存储器
+//   @XXXXXXXX      设置字地址
+//   XXXXXXXX       写一个 32 位字, 地址加一
+//   #R             释放 CPU, 从 0 开始运行
+// 每个命令回一个简短应答, 非法字符回 "?". 应答按字节写入发送 FIFO.
+// ----------------------------------------------------------------------
+module uart_loader (
+    input  wire        clk,
+    input  wire        reset,
+    input  wire [7:0]  rx_data,
+    input  wire        rx_valid,
+    input  wire        tx_full,
+    output wire        tx_push,
+    output wire [7:0]  tx_data,
+    output wire        tx_flush,
+    output wire        cpu_hold,
+    output wire        kbd_flush,
+    output wire        ld_we_imem,
+    output wire        ld_we_dmem,
+    output wire [14:0] ld_addr,
+    output wire [31:0] ld_data
+);
+
+    localparam [2:0] P_IDLE = 3'd0,
+                     P_HASH = 3'd1,
+                     P_AT   = 3'd2,
+                     P_WORD = 3'd3;
+
+    localparam [2:0] MSG_NONE   = 3'd0,
+                     MSG_BANNER = 3'd1,
+                     MSG_I      = 3'd2,
+                     MSG_D      = 3'd3,
+                     MSG_C      = 3'd4,
+                     MSG_OK     = 3'd5,
+                     MSG_Q      = 3'd6;
+
+    // ------------------------------------------------------------------
+    // 十六进制字符
+    // ------------------------------------------------------------------
+    function is_hex;
+        input [7:0] c;
+        begin
+            is_hex = ((c >= 8'h30) && (c <= 8'h39)) ||
+                     ((c >= 8'h41) && (c <= 8'h46)) ||
+                     ((c >= 8'h61) && (c <= 8'h66));
+        end
+    endfunction
+
+    function [3:0] hex_val;
+        input [7:0] c;
+        begin
+            if (c <= 8'h39)
+                hex_val = c[3:0];
+            else
+                hex_val = c[3:0] + 4'd9;
+        end
+    endfunction
+
+    // ------------------------------------------------------------------
+    // 应答消息: 返回第 pos 个字节和总长度
+    // ------------------------------------------------------------------
+    function [7:0] msg_char;
+        input [2:0] id;
+        input [3:0] pos;
+        begin
+            case (id)
+                MSG_BANNER: case (pos)
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h4C;   // L
+                    4'd3: msg_char = 8'h4F;   // O
+                    4'd4: msg_char = 8'h41;   // A
+                    4'd5: msg_char = 8'h44;   // D
+                    4'd6: msg_char = 8'h45;   // E
+                    4'd7: msg_char = 8'h52;   // R
+                    4'd8: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+                MSG_I: case (pos)
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h49;   // I
+                    4'd3: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+                MSG_D: case (pos)
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h44;   // D
+                    4'd3: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+                MSG_C: case (pos)
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h43;   // C
+                    4'd3: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+                MSG_OK: case (pos)
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h4F;   // O
+                    4'd3: msg_char = 8'h4B;   // K
+                    4'd4: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+                default: case (pos)             // MSG_Q
+                    4'd0: msg_char = 8'h0D;
+                    4'd1: msg_char = 8'h0A;
+                    4'd2: msg_char = 8'h3F;   // ?
+                    4'd3: msg_char = 8'h0D;
+                    default: msg_char = 8'h0A;
+                endcase
+            endcase
+        end
+    endfunction
+
+    function [3:0] msg_len;
+        input [2:0] id;
+        begin
+            case (id)
+                MSG_BANNER: msg_len = 4'd10;
+                MSG_OK:     msg_len = 4'd6;
+                default:    msg_len = 4'd5;
+            endcase
+        end
+    endfunction
+
+    // ------------------------------------------------------------------
+    // 状态寄存器
+    // ------------------------------------------------------------------
+    reg        esc_seen;
+    reg [2:0]  pstate;
+    reg [3:0]  nib_cnt;
+    reg [31:0] hex_acc;
+    reg [14:0] cur_addr;
+    reg        sel_dmem;
+    reg        clearing;
+    reg [14:0] clear_idx;
+
+    reg        cpu_hold_r;
+    reg        ld_we_r;
+    reg [14:0] ld_addr_r;
+    reg [31:0] ld_data_r;
+
+    reg        tx_push_r;
+    reg [7:0]  tx_data_r;
+    reg        tx_flush_r;
+
+    reg [2:0]  msg_id;
+    reg [3:0]  msg_pos;
+    reg        msg_active;
+    reg        pend_valid;
+    reg [2:0]  pend_id;
+
+    // 组合的“本周期请求一条消息”, 在 always 块里用阻塞赋值设置
+    reg        msg_req;
+    reg [2:0]  msg_req_id;
+
+    assign tx_push  = tx_push_r;
+    assign tx_data  = tx_data_r;
+    assign tx_flush = tx_flush_r;
+    assign cpu_hold = cpu_hold_r;
+    assign kbd_flush = cpu_hold_r;
+    assign ld_we_imem = ld_we_r & ~sel_dmem;
+    assign ld_we_dmem = ld_we_r &  sel_dmem;
+    assign ld_addr = ld_addr_r;
+    assign ld_data = ld_data_r;
+
+    // 当前选择存储器的最后一个字地址
+    wire [14:0] clear_last = sel_dmem ? 15'd32767 : 15'd16383;
+
+    always @(negedge clk) begin
+        // 单周期脉冲默认值
+        tx_push_r  <= 1'b0;
+        tx_flush_r <= 1'b0;
+        msg_req     = 1'b0;
+        msg_req_id  = MSG_NONE;
+
+        if (reset) begin
+            esc_seen   <= 1'b0;
+            pstate     <= P_IDLE;
+            nib_cnt    <= 4'd0;
+            hex_acc    <= 32'd0;
+            cur_addr   <= 15'd0;
+            sel_dmem   <= 1'b0;
+            clearing   <= 1'b0;
+            clear_idx  <= 15'd0;
+            cpu_hold_r <= 1'b0;
+            ld_we_r    <= 1'b0;
+            ld_addr_r  <= 15'd0;
+            ld_data_r  <= 32'd0;
+            tx_data_r  <= 8'd0;
+            msg_id     <= MSG_NONE;
+            msg_pos    <= 4'd0;
+            msg_active <= 1'b0;
+            pend_valid <= 1'b0;
+            pend_id    <= MSG_NONE;
+        end else begin
+            // 字写完成后, 下一个 negedge 撤销写使能, 地址数据保持
+            if (ld_we_r && !clearing)
+                ld_we_r <= 1'b0;
+
+            if (!cpu_hold_r) begin
+                // ---------------- 正常模式: 搜索 ESC L ----------------
+                if (rx_valid) begin
+                    if (esc_seen) begin
+                        esc_seen <= 1'b0;
+                        if ((rx_data == 8'h4C) || (rx_data == 8'h6C)) begin
+                            // 进入加载模式: 复位 CPU, 清空发送和键盘 FIFO,
+                            // 一周期后再启动 banner, 避免第一条被 flush 吃掉
+                            cpu_hold_r <= 1'b1;
+                            tx_flush_r <= 1'b1;
+                            pstate     <= P_IDLE;
+                            nib_cnt    <= 4'd0;
+                            hex_acc    <= 32'd0;
+                            cur_addr   <= 15'd0;
+                            sel_dmem   <= 1'b0;
+                            clearing   <= 1'b0;
+                            clear_idx  <= 15'd0;
+                            ld_we_r    <= 1'b0;
+                            ld_addr_r  <= 15'd0;
+                            ld_data_r  <= 32'd0;
+                            msg_active <= 1'b0;
+                            pend_valid <= 1'b1;
+                            pend_id    <= MSG_BANNER;
+                        end
+                    end else if (rx_data == 8'h1B) begin
+                        esc_seen <= 1'b1;
+                    end
+                end
+            end else if (clearing) begin
+                // ---------------- 清零存储器 ----------------
+                if (clear_idx == clear_last) begin
+                    clearing  <= 1'b0;
+                    ld_we_r   <= 1'b0;
+                    ld_addr_r <= 15'd0;
+                    clear_idx <= 15'd0;
+                    msg_req    = 1'b1;
+                    msg_req_id = MSG_C;
+                end else begin
+                    clear_idx <= clear_idx + 15'd1;
+                    ld_addr_r <= clear_idx + 15'd1;
+                    ld_we_r   <= 1'b1;
+                end
+            end else if (rx_valid) begin
+                // ---------------- 加载命令 ----------------
+                if ((rx_data == 8'h0D) || (rx_data == 8'h0A) || (rx_data == 8'h20)) begin
+                    // 忽略行结束与空格
+                end else begin
+                    case (pstate)
+                    P_IDLE: begin
+                        if (rx_data == 8'h23) begin             // '#'
+                            pstate <= P_HASH;
+                        end else if (rx_data == 8'h40) begin    // '@'
+                            pstate  <= P_AT;
+                            nib_cnt <= 4'd0;
+                            hex_acc <= 32'd0;
+                        end else if (is_hex(rx_data)) begin
+                            pstate  <= P_WORD;
+                            nib_cnt <= 4'd1;
+                            hex_acc <= {28'd0, hex_val(rx_data)};
+                        end else begin
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_Q;
+                        end
+                    end
+
+                    P_HASH: begin
+                        pstate <= P_IDLE;
+                        if (rx_data == 8'h49) begin           // 'I'
+                            sel_dmem <= 1'b0;
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_I;
+                        end else if (rx_data == 8'h44) begin  // 'D'
+                            sel_dmem <= 1'b1;
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_D;
+                        end else if (rx_data == 8'h43) begin  // 'C'
+                            clearing  <= 1'b1;
+                            clear_idx <= 15'd0;
+                            ld_we_r   <= 1'b1;
+                            ld_addr_r <= 15'd0;
+                            ld_data_r <= 32'd0;
+                            nib_cnt   <= 4'd0;
+                            hex_acc   <= 32'd0;
+                        end else if (rx_data == 8'h52) begin  // 'R'
+                            cpu_hold_r <= 1'b0;
+                            ld_we_r    <= 1'b0;
+                            nib_cnt    <= 4'd0;
+                            hex_acc    <= 32'd0;
+                            sel_dmem   <= 1'b0;
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_OK;
+                        end else begin
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_Q;
+                        end
+                    end
+
+                    P_AT: begin
+                        if (is_hex(rx_data)) begin
+                            if (nib_cnt == 4'd7) begin
+                                cur_addr <= {hex_acc[10:0], hex_val(rx_data)};
+                                pstate   <= P_IDLE;
+                                nib_cnt  <= 4'd0;
+                                hex_acc  <= 32'd0;
+                            end else begin
+                                hex_acc <= {hex_acc[27:0], hex_val(rx_data)};
+                                nib_cnt <= nib_cnt + 4'd1;
+                            end
+                        end else begin
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_Q;
+                            pstate     <= P_IDLE;
+                            nib_cnt    <= 4'd0;
+                            hex_acc    <= 32'd0;
+                        end
+                    end
+
+                    P_WORD: begin
+                        if (is_hex(rx_data)) begin
+                            if (nib_cnt == 4'd7) begin
+                                // 第 8 个 nibble: 写入当前地址, 地址加一
+                                ld_data_r <= {hex_acc[27:0], hex_val(rx_data)};
+                                ld_addr_r <= cur_addr;
+                                ld_we_r   <= 1'b1;
+                                cur_addr  <= cur_addr + 15'd1;
+                                pstate    <= P_IDLE;
+                                nib_cnt   <= 4'd0;
+                                hex_acc   <= 32'd0;
+                            end else begin
+                                hex_acc <= {hex_acc[27:0], hex_val(rx_data)};
+                                nib_cnt <= nib_cnt + 4'd1;
+                            end
+                        end else begin
+                            msg_req    = 1'b1;
+                            msg_req_id = MSG_Q;
+                            pstate     <= P_IDLE;
+                            nib_cnt    <= 4'd0;
+                            hex_acc    <= 32'd0;
+                        end
+                    end
+
+                    default: begin
+                        pstate     <= P_IDLE;
+                        msg_req    = 1'b1;
+                        msg_req_id = MSG_Q;
+                    end
+                    endcase
+                end
+            end
+        end
+
+        // ------------------------------------------------------------------
+        // 应答消息序列器: 每个 negedge 在发送 FIFO 未满时推一个字节
+        // ------------------------------------------------------------------
+        if (msg_active) begin
+            if (!tx_full) begin
+                tx_push_r <= 1'b1;
+                tx_data_r <= msg_char(msg_id, msg_pos);
+                if (msg_pos == (msg_len(msg_id) - 4'd1)) begin
+                    if (pend_valid) begin
+                        msg_id     <= pend_id;
+                        msg_pos    <= 4'd0;
+                        pend_valid <= 1'b0;
+                    end else begin
+                        msg_active <= 1'b0;
+                    end
+                end else begin
+                    msg_pos <= msg_pos + 4'd1;
+                end
+            end
+        end else if (pend_valid) begin
+            msg_active <= 1'b1;
+            msg_id     <= pend_id;
+            msg_pos    <= 4'd0;
+            pend_valid <= 1'b0;
+        end else if (msg_req) begin
+            msg_active <= 1'b1;
+            msg_id     <= msg_req_id;
+            msg_pos    <= 4'd0;
+        end
+
+        // 当前消息未发完时到达的新请求排到下一个
+        if (msg_req && msg_active) begin
+            pend_valid <= 1'b1;
+            pend_id    <= msg_req_id;
+        end
+    end
 
 endmodule

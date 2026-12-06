@@ -53,6 +53,16 @@ module sys_mmio_tb;
     wire [15:0] led;
     wire [31:0] dbg;
 
+    // 串口 MMIO
+    reg  [7:0]  uart_rx_data = 8'd0;
+    reg         uart_rx_valid = 1'b0;
+    reg         uart_rx_fe = 1'b0;
+    reg         uart_tx_full = 1'b0;
+    wire        uart_tx_push;
+    wire [7:0]  uart_tx_data;
+    wire        uart_tx_flush;
+    wire        uart_console_enable;
+
     integer errors = 0;
 
     // --------------------------------------------------------------
@@ -71,12 +81,24 @@ module sys_mmio_tb;
         .vga_char (vga_char),
         .kbd_ch   (kbd_ch),
         .kbd_push (kbd_push),
+        .kbd_flush(1'b0),
         .ms_cnt   (ms_cnt),
         .sw       (sw),
         .top_row  (top_row),
         .cursor   (cursor),
         .led      (led),
-        .dbg      (dbg)
+        .dbg      (dbg),
+        .uart_rx_data  (uart_rx_data),
+        .uart_rx_valid (uart_rx_valid),
+        .uart_rx_frame_error (uart_rx_fe),
+        .uart_tx_full  (uart_tx_full),
+        .uart_tx_push  (uart_tx_push),
+        .uart_tx_data  (uart_tx_data),
+        .uart_tx_flush (uart_tx_flush),
+        .uart_console_enable (uart_console_enable),
+        .ld_we_dmem (1'b0),
+        .ld_addr    (15'd0),
+        .ld_data    (32'd0)
     );
 
     ps2_ascii u_ps2 (
@@ -429,6 +451,66 @@ module sys_mmio_tb;
         // 断码与组合键都不额外入队, FIFO 应为空
         bus_read (32'h0030_0004, 3'b010, rd);
         check(rd, 32'h0000_0000, "kbd ctrl combo no extra");
+
+        // ---------------- 5.3 串口 MMIO ----------------
+        // 写 UART_DATA: 低 8 位进发送 FIFO, 单周期 push 脉冲
+        bus_write(32'h0070_0000, 32'h0000_005A, 3'b000);
+        check({24'b0, uart_tx_data}, 32'h0000_005A, "uart tx data");
+        if (uart_tx_push !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH uart tx push: got %0b, expected 1", uart_tx_push);
+        end
+        @(negedge clk); #1;
+        if (uart_tx_push !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH uart tx push: not a one-cycle pulse");
+        end
+
+        // 收一个字节: 记录原始字节, 置 RX_SEEN 粘滞位
+        @(negedge clk); #1;
+        uart_rx_data  = 8'h41;
+        uart_rx_valid = 1'b1;
+        @(negedge clk); #1;
+        uart_rx_valid = 1'b0;
+        bus_read (32'h0070_0000, 3'b010, rd);
+        check(rd, 32'h0000_0041, "uart rx byte");
+        bus_read (32'h0070_0004, 3'b010, rd);
+        check(rd, 32'h0000_0010, "uart status rx seen");
+
+        // 帧错误粘滞
+        @(negedge clk); #1;
+        uart_rx_fe = 1'b1;
+        @(negedge clk); #1;
+        uart_rx_fe = 1'b0;
+        bus_read (32'h0070_0004, 3'b010, rd);
+        check(rd, 32'h0000_0018, "uart status frame err");
+
+        // CTRL 复位值为 1, 写 0 关闭控制台
+        bus_read (32'h0070_0008, 3'b010, rd);
+        check(rd, 32'h0000_0001, "uart ctrl reset");
+        bus_write(32'h0070_0008, 32'h0000_0000, 3'b010);
+        bus_read (32'h0070_0008, 3'b010, rd);
+        check(rd, 32'h0000_0000, "uart ctrl off");
+        check({31'b0, uart_console_enable}, 32'd0, "uart enable port");
+
+        // bit1 清发送 FIFO, 单周期脉冲
+        bus_write(32'h0070_0008, 32'h0000_0002, 3'b010);
+        if (uart_tx_flush !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH uart tx flush: got %0b, expected 1", uart_tx_flush);
+        end
+        @(negedge clk); #1;
+        if (uart_tx_flush !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH uart tx flush: not a one-cycle pulse");
+        end
+
+        // bit2 清粘滞标志, 同时恢复使能
+        bus_write(32'h0070_0008, 32'h0000_0005, 3'b010);
+        bus_read (32'h0070_0004, 3'b010, rd);
+        check(rd, 32'h0000_0000, "uart status cleared");
+        bus_read (32'h0070_0008, 3'b010, rd);
+        check(rd, 32'h0000_0001, "uart ctrl on again");
 
         // ---------------- 6. 定时器 ----------------
         bus_read (32'h0040_0000, 3'b010, ms1);

@@ -24,10 +24,37 @@ static void set_cursor(void)
     REG32(VGA_CURSOR) = (phys << 7) | col;
 }
 
+/* ==================================================================
+ * 串口镜像
+ *
+ * 每个字节写 UART_DATA 之前先查 UART_STATUS 的 TX_FULL, 发送 FIFO
+ * 有 4096 字节, 正常输出几乎不会阻塞. 这里只镜像字符终端和行编辑,
+ * 显存直写接口 (vga_put / vga_set_cursor) 不走串口: mines 每格都
+ * 发 ANSI 定位会塞满发送 FIFO, 拖慢 CPU 并让整系统仿真超时.
+ * ================================================================== */
+
+void uart_putc(char c)
+{
+    while ((REG32(UART_STATUS) & UART_TX_FULL) != 0u)
+        ;
+    REG32(UART_DATA) = (unsigned char)c;
+}
+
 /* 清空整个环形缓冲, 起始行归零 */
 void vga_init(void)
 {
     u32 i;
+
+    /* 串口终端同步清屏并回到左上角, Ctrl+L 也走这里.
+     * 逐字节发 ESC[2J ESC[H, 不引入新的字符串常量, 数据段长度保持不变.
+     */
+    uart_putc('\x1b');
+    uart_putc('[');
+    uart_putc('2');
+    uart_putc('J');
+    uart_putc('\x1b');
+    uart_putc('[');
+    uart_putc('H');
 
     REG32(VGA_TOP) = 0;
     for (i = 0; i < VGA_ROWS * VGA_STRIDE; i++)
@@ -87,6 +114,8 @@ static void newline(void)
         g_row++;
     }
     set_cursor();
+    uart_putc('\r');
+    uart_putc('\n');
 }
 
 /* 退格: 擦掉前一个字符并回退; 行首退格不越过上一行 */
@@ -101,6 +130,9 @@ static void backspace(void)
     phys = (g_top + g_row) & (VGA_ROWS - 1u);
     CHAR_BASE[(phys << 7) + g_col] = 0;
     set_cursor();
+    uart_putc('\b');
+    uart_putc(' ');
+    uart_putc('\b');
 }
 
 void putch(char c)
@@ -127,6 +159,7 @@ void putch(char c)
     CHAR_BASE[(phys << 7) + g_col] = (unsigned char)c;
     g_col++;
     set_cursor();
+    uart_putc(c);
 }
 
 void puts(const char *s)
@@ -306,6 +339,7 @@ static void ed_render(const char *buf, u32 len, u32 pos)
         ed_shown = len;
         ed_high  = ED_PROMPT + len;
         ed_place(ED_PROMPT + pos);
+        uart_putc(buf[len - 1u]);
         return;
     }
     if (len + 1u == ed_shown && pos == len) {           /* 行尾退格 */
@@ -313,6 +347,9 @@ static void ed_render(const char *buf, u32 len, u32 pos)
         ed_shown = len;
         ed_high  = ED_PROMPT + len;
         ed_place(ED_PROMPT + pos);
+        uart_putc('\b');
+        uart_putc(' ');
+        uart_putc('\b');
         return;
     }
 
@@ -349,6 +386,18 @@ static void ed_render(const char *buf, u32 len, u32 pos)
     }
 
     ed_place(ED_PROMPT + pos);
+
+    /* 串口整行重画: 回到行首, 写提示符和缓冲区, 擦到行尾, 再退到编辑位置 */
+    uart_putc('\r');
+    uart_putc('>');
+    uart_putc(' ');
+    for (off = 0; off < len; off++)
+        uart_putc(buf[off]);
+    uart_putc('\x1b');
+    uart_putc('[');
+    uart_putc('K');
+    for (off = pos; off < len; off++)
+        uart_putc('\b');
 }
 
 /* 提示符放在当前行行首; 光标不在行首时先换行 */
@@ -584,8 +633,10 @@ int readline(char *buf, u32 max)
         } else if (c == K_CTRL_L) {
             ed_clear(buf, len, pos);
         } else if (c == K_CTRL_C) {
-            /* 光标移到行尾, 打印 ^C 换行, 这一行作废; 光标留在新行行首 */
-            ed_place(ED_PROMPT + len);
+            /* 光标移到行尾, 打印 ^C 换行, 这一行作废; 光标留在新行行首.
+             * 先整行重画一次, 保证串口光标停在行尾, ^C 只出现一次.
+             */
+            ed_render(buf, len, len);
             puts("^C\n");
             len = 0;
             pos = 0;
@@ -637,8 +688,13 @@ int readline(char *buf, u32 max)
 
         /* 光标移到输入行末尾, 行尾正好落在下一行行首时不用再换行 */
         ed_place(ED_PROMPT + len);
-        if (g_col != 0u)
+        if (g_col != 0u) {
             newline();
+        } else {
+            /* VGA 已在下一行行首, 串口也要断行, 不引入字符串常量 */
+            uart_putc('\r');
+            uart_putc('\n');
+        }
     }
 
     buf[len] = '\0';

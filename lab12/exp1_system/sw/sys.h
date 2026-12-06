@@ -16,6 +16,23 @@
 #define LED_REG     0x00600000u   /* LED[14:0] */
 #define DBG_REG     0x00600004u   /* 数码管调试值 */
 
+/* 串口控制台, 115200 8N1, 接 FT2232 的 J6 口
+ * 接收字节直接并入键盘 FIFO, 所以 getchar 不需要区分来源.
+ */
+#define UART_DATA    0x00700000u  /* 写低 8 位发送; 读低 8 位是最近收到的原始字节 */
+#define UART_STATUS  0x00700004u  /* 只读, 无副作用 */
+#define UART_CTRL    0x00700008u  /* 写控制 */
+
+#define UART_RX_VALID  0x01u      /* bit0 键盘 FIFO 有数据 */
+#define UART_TX_FULL   0x02u      /* bit1 发送 FIFO 满 */
+#define UART_RX_OVF    0x04u      /* bit2 键盘 FIFO 溢出 */
+#define UART_FRAME_ERR 0x08u      /* bit3 接收帧错误, 粘滞 */
+#define UART_RX_SEEN   0x10u      /* bit4 收到过字节, 粘滞 */
+
+#define UART_ENABLE    0x01u      /* bit0 UART 并入键盘 FIFO 使能, 复位为 1 */
+#define UART_TX_FLUSH  0x02u      /* bit1 清空发送 FIFO, 自清除 */
+#define UART_FLAG_CLEAR 0x04u     /* bit2 清 RX_SEEN/FRAME_ERR/OVF, 自清除 */
+
 #define KBD_VALID   0x1u
 #define KBD_OVF     0x2u
 
@@ -62,6 +79,9 @@ void putch(char c);
 void puts(const char *s);
 void put_dec(int v);
 void put_hex(u32 v, u32 digits);
+
+/* 串口输出: 只发字节, 不经过 putch/显存, 内部使用不会递归 */
+void uart_putc(char c);
 
 /* 打印最近 8 条历史命令, 以及清空历史 */
 void history_dump(void);
