@@ -37,6 +37,7 @@ module sys_uart_tb;
     wire [15:0] LED;
     wire        VGA_HS, VGA_VS;
     wire [3:0]  VGA_R, VGA_G, VGA_B;
+    wire        AUD_PWM, AUD_SD;
 
     integer errors = 0;
 
@@ -58,7 +59,9 @@ module sys_uart_tb;
         .VGA_VS    (VGA_VS),
         .VGA_R     (VGA_R),
         .VGA_G     (VGA_G),
-        .VGA_B     (VGA_B)
+        .VGA_B     (VGA_B),
+        .AUD_PWM   (AUD_PWM),
+        .AUD_SD    (AUD_SD)
     );
 
     // --------------------------------------------------------------

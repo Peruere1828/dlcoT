@@ -4,26 +4,27 @@
 
 ## 实施状态
 
-基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。
+基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。
 
 | 项目 | 状态 |
 | :--- | :--- |
-| 硬件 `exp1_system/` 下 6 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、定时器、数码管 |
-| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成 |
+| 硬件 `exp1_system/` 下 7 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、双通道 PWM 音频、定时器、数码管 |
+| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码 |
 | 硬件光标 | 已完成，寄存器存物理行，硬件减 `top_row` 换成屏幕行再比较 |
 | Tab、方向键、Home/End/Delete | 已完成，硬件送控制字节，软件在 `readline` 里实现行编辑 |
 | Ctrl 组合键 | 已完成，硬件送 `0x80` 加字母序号，软件实现行首、行尾、清屏、取消行、清空行 |
-| 命令集 | hello / time / fib / calc / mem / echo / led / sw / mines / gfx / history / clear / help，开关和 LED 通过终端可用 |
+| 命令集 | hello / time / fib / calc / mem / echo / led / sw / mines / gfx / beep / note / piano / music / vol / history / clear / help，开关和 LED 通过终端可用 |
 | 小游戏 | `mines` 扫雷，9×9 / 10 雷，字符棋盘，方向键 + 回车 + F/R/Q，种子可复现 |
 | `sys_mmio_tb.v` 外设级仿真 | `TEST PASSED`，含 Tab 与 `E0` 扩展键的字节映射、串口 MMIO |
-| `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，以及左右键插入、Tab 补全、历史、滚屏后的光标；加串口后约 83ms |
+| `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 167ms |
 | 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
-| 代码分层 | `sys_top.v` 拆成 5 个 RTL 文件：顶层、总线、视频、键盘、串口；指令存储器、定时器、数码管留在顶层 |
+| 代码分层 | 除 `rv32ip.v` 外拆成 6 个 RTL 文件：顶层、总线、视频、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
 | 图形模式 | 已实现：320×240 8 位索引色、2 倍放大、256 项 RGB444 调色板、硬件清屏、字符层叠加；`gfx_tb` 与全系统 `sys_top_tb` 通过，2026-12-06 上板确认 |
-| 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过 |
-| 扩展规划 | 已整理到 `EXTEND.md`；当前按用户指定顺序推进：串口控制台与加载器 → 图形（跳过音频）→ RV32IM/CSR → MDIO 自检 → RMII/ARP/ICMP/UDP |
+| 音频输出 | 已实现：双通道正弦波、48kHz 采样、8 位 PWM、开漏 `AUD_PWM`、包络；`beep`、`note`、`piano`、`music`、`vol` 命令；`audio_tb` 与全系统 `sys_top_tb` 通过，上板检查暂时搁置 |
+| 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过；音频上板检查暂时搁置 |
+| 扩展规划 | 已整理到 `EXTEND.md`；当前按用户指定顺序推进：串口控制台与加载器 → 图形 → 音频 → RV32IM/CSR → MDIO 自检 → RMII/ARP/ICMP/UDP |
 
-构建清单、编译命令、内存映射、串口终端参数、加载器协议与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节已补串口与图形。扩展项按第 7 节顺延。
+构建清单、编译命令、内存映射、串口终端参数、加载器协议、音频命令与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节已补串口、图形与音频。扩展项按第 7 节顺延。
 
 ## 0. 目录与资料状态
 
@@ -42,7 +43,7 @@ lab12/
 │   ├── 05_系统扩展指导.md
 │   ├── 06_lab12指导书要点.md
 │   └── assets/               图：ASCII 表、UART 接线、PWM 波形、参考 Block Design
-├── exp1_system/              工程：5 个 RTL 文件加 rv32ip.v、sw/、6 个 testbench、README
+├── exp1_system/              工程：7 个 RTL 文件（含 rv32ip.v）、sw/、7 个 testbench、README
 └── assets/                   报告用截图（仿真波形、综合图等）
 ```
 
@@ -120,6 +121,10 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 | `0x0060_0000` | 4 B | LED `LED[15:0]` | 写 |
 | `0x0060_0004` | 4 B | 七段数码管调试值，可选 | 写 |
 | `0x0070_0000` 起 | — | 串口调试窗口，可选，见 3.7 | 读写 |
+| `0x0080_0000` | 4 B | 音频控制：bit0 使能，bit1 通道 0，bit2 通道 1，bit[15:8] 音量 | 读写 |
+| `0x0080_0004` | 4 B | 音频通道 0 相位步长 | 读写 |
+| `0x0080_0008` | 4 B | 音频通道 1 相位步长 | 读写 |
+| `0x0080_000C` | 4 B | 音频包络状态 `{env1, env0}` | 只读，调试 |
 | `0x00A0_0000` | 4 B | 图形控制：bit0 模式，bit1 清屏，bit[15:8] 调色板地址 | 读写 |
 | `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读写 |
 | `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
@@ -144,12 +149,15 @@ lab12/exp1_system/
 ├── sys_video.v        VGA 时序、字符显存与字模、图形层与调色板
 ├── sys_keyboard.v     PS/2 帧接收与扫描码转 ASCII
 ├── sys_serial.v       串口收发、字节转键盘码、硬件加载器
+├── sys_audio.v        双通道正弦波、包络、48kHz 采样与 8 位 PWM
 ├── sys_top.xdc        引脚约束，从 ref.xdc 复制
 ├── vga_font.txt       16×9 字模，从 lab11 复制
+├── sine256.hex        256 点正弦表，tools/make_sine.py 生成
 ├── main.hex           指令存储器初始化文件，Makefile 生成
 ├── main_d.hex         数据存储器初始化文件，Makefile 生成
 ├── sw/                软件工程，见第 4 节
 ├── gfx_tb.v           图形层自检 testbench
+├── audio_tb.v         音频 PWM、音高、包络与静音自检
 ├── sys_mmio_tb.v      外设与总线的自检 testbench
 ├── uart_tb.v          串口收发与键映射
 ├── loader_tb.v        加载器协议
@@ -158,9 +166,9 @@ lab12/exp1_system/
 └── README.md          构建文件清单、板上操作、常见问题
 ```
 
-Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_keyboard.v`、`sys_serial.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sys_top.xdc`，顶层设为 `sys_top`。`main.hex` 和 `main_d.hex` 要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
+Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_keyboard.v`、`sys_serial.v`、`sys_audio.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`sys_top.xdc`，顶层设为 `sys_top`。`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex` 要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
 
-按功能分成五个 RTL 文件，不再把所有模块塞进 `sys_top.v`。加图形后单文件接近 3000 行，按键盘、视频、串口分组更好读：
+除 CPU 外按功能分成六个 RTL 文件，不再把所有模块塞进 `sys_top.v`。加图形和音频后单文件太长，按键盘、视频、串口、音频分组更好读：
 
 | 文件 | 模块 | 作用 |
 | :--- | :--- | :--- |
@@ -168,7 +176,7 @@ Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_k
 | | `sys_imem` | 64KB 指令 BRAM，`$readmemh("main.hex")`，上升沿读，加载器写口 |
 | | `tick_ms` | 100MHz 分频出 1ms 脉冲，累加 32 位毫秒计数 |
 | | `seg7` | 八位数码管动态扫描 |
-| `sys_bus.v` | `sys_bus` | 总线译码、64 项键盘 FIFO、字符显存与图形写选通、外设寄存器、串口控制寄存器 |
+| `sys_bus.v` | `sys_bus` | 总线译码、64 项键盘 FIFO、字符显存与图形写选通、外设寄存器、串口控制寄存器、音频影子寄存器 |
 | | `sys_dmem` | 64KB 数据 LUTRAM，上升沿读整字，下降沿按 `memop` 读改写 |
 | `sys_video.v` | `sys_video` | 字符层与图形层的像素合成，两路都延迟两拍对齐 |
 | | `vga_ctrl` | 640×480@60Hz 时序，25MHz 像素时钟，输出字符行列坐标 |
@@ -179,6 +187,7 @@ Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_k
 | | `uart_rx`、`uart_tx` | 115200 8N1 收发 |
 | | `uart_keymap` | 串口字节转键盘控制码 |
 | | `uart_loader` | 硬件加载器状态机 |
+| `sys_audio.v` | `sys_audio` | 双通道 32 位相位累加器、256 点正弦表、8 位包络、48kHz 采样、8 位 PWM 与开漏输出 |
 
 ### 3.3 时钟与复位
 
@@ -254,6 +263,17 @@ CPU 侧接口：
 - 实际实现与 `refs/01` 的参考代码有三处不同：帧格式用 8N1 而不是 8O1，PC 终端只配一套参数；接收不做 16 倍过采样，而是每位在 104/108/112 三个偏移采样后多数表决；加载命令用 `#I/#D/#C/@/字/#R`，和 `main.hex` 的 `@字地址` 格式直接对齐，主机脚本只需要加前导命令和后缀。
 - 若实现，注意 `lab12.pdf` 的提醒：Verilog 里的缓冲区不是 C 数组，不要在同一周期对同一缓冲区的多个位置读写；输出多个字符要分多个周期写。
 
+### 3.8 音频输出（已完成）
+
+`sys_audio.v` 在 100MHz 域工作，CPU 写脉冲保持 40ns，足够被采样四个周期，不需要跨时钟握手。
+
+- 采样率 48kHz：27 位累加器每周期加 48000，达到 $100000000-48000$ 时减去同一个数，进位即采样使能，长期平均正好 48kHz。
+- 音调：32 位相位累加器每采样加一次 `step`，取 `phase[31:24]` 查 256 点正弦表。`step = f * 2^32 / 48000`，软件用 `f * 89478` 近似。
+- 包络：门控打开时每采样加一，关闭时减一，约 5.3ms 走完全量程，避免按键爆音。
+- 混音：两路按 `env * vol / 256` 加权，再与静音中点 128 做加权平均；两路同时满音量时增益减半，保证不溢出。
+- PWM：8 位计数器自由运行，载波 $100\text{MHz}/256=390.6\text{kHz}$，低电平占空比 $1-\text{mix}/256$。`AUD_PWM` 只驱动 0 或 z，板上上拉到模拟 3.3V；`AUD_SD` 恒为 1。
+- 软件在 `sw/audio.c`：`beep`、`note`、`piano`、`music`、`vol`。`music` 把 `音名[#]八度:毫秒` 的曲谱字符串解码成频率和时值，Ctrl+C 停止。复位默认音量 32，约为满量程的八分之一，避免第一次接耳机时超过正常交谈的响度；`vol` 不带参数显示当前值。
+
 ## 4. 软件设计
 
 ### 4.1 工具链与编译
@@ -281,7 +301,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
          -nostdlib -nolibc -nostartfiles"'
 ```
 
-编译后用 `riscv64-linux-gnu-objdump` 检查 `main.dump`，重点看 `entry` 是否在 `0x0`、第一条是否是 `addi sp,sp,-16` 一类指令，以及 `main` 里是否有 `lui sp,0x120`。
+编译后用 `riscv64-linux-gnu-objdump` 检查 `main.dump`，重点看 `entry` 是否在 `0x0`、第一条是否是 `addi sp,sp,-16` 一类指令，以及 `entry` 里是否有 `lui sp,0x110` 再 `addi sp,sp,-4`。
 
 ### 4.2 地址与初始化文件的对齐
 
@@ -302,6 +322,9 @@ sw/
 ├── sections.ld
 ├── sys.h        MMIO 地址、寄存器位定义、库函数声明
 ├── sys.c        putch/puts/put_dec/清屏/滚屏/getchar/时钟读取
+├── audio.c      音频 MMIO、音名与曲谱解码、钢琴和音乐播放
+├── gfx.c        图形绘图函数与五个演示
+├── mines.c      扫雷
 ├── main.c       entry、命令解析、hello/time/fib/help
 └── mul.c        软件乘除法
 ```
@@ -320,6 +343,11 @@ sw/
 | `void history_dump(void)` / `history_clear(void)` | 打印、清空命令历史 |
 | `u32 millis(void)` | 读毫秒定时器 |
 | `int streq(const char *a, const char *b)` | 字符串比较，代替不存在的 `strcmp` |
+| `void audio_beep(u32 freq, u32 ms)` | 响一声，结束后关闭音频 |
+| `void audio_note(u32 freq)` | 持续音，频率 0 停止 |
+| `void audio_piano(void)` | 键盘钢琴，13 键映射 C4 到 C5，上下键换八度 |
+| `void audio_music(u32 n)` | 解码曲谱字符串并逐音符播放，Ctrl+C 停止 |
+| `void audio_volume(u32 v)` | 设置音量 0 到 255 |
 
 `readline` 是命令行编辑的核心：
 
@@ -338,6 +366,7 @@ sw/
    - `hello`：输出 `Hello World!`；
    - `time`：读毫秒计数，输出 `time: <秒> s`；
    - `fib n`：参数用十进制解析，迭代计算，`n > 46` 时输出 `fib: n too large, max 46`；
+   - `beep [f] [ms]`、`note f`、`piano`、`music [n]`、`vol v`：音频命令，频率上限 20000Hz；
    - `help`：输出命令列表；
    - 其它：输出 `Unknown Command`。
 4. 每条命令结束输出新的提示符 `> `。
@@ -397,8 +426,8 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 3. 定时器中断、键盘中断；
 4. 控制 LED、七段数码管；
 5. 图形模式与绘图库，已完成，见 `EXTEND.md` 3.5；
-6. 移植 PA 的 AM、跑 benchmark；
-7. 电子琴：把 `refs/02` 的 PWM 音频接到键盘，做成键盘钢琴。
+6. PWM 音频、键盘钢琴与曲谱播放，已完成，见 3.8 和 `EXTEND.md` 3.2；
+7. 移植 PA 的 AM、跑 benchmark。
 
 ## 6. 验证计划
 
@@ -406,7 +435,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 按 AGENTS.md 的要求，每个上板子实验都要有自检 testbench，只选代表性用例，不穷举。
 
-目前有六个 testbench，全部在 iverilog 下 `TEST PASSED`：
+目前有七个 testbench，全部在 iverilog 下 `TEST PASSED`：
 
 | testbench | 层次 | 覆盖 |
 | :--- | :--- | :--- |
@@ -414,8 +443,9 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 | `loader_tb.v` | 模块级 | `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖、清零写次数 |
 | `sys_mmio_tb.v` | 外设级 | 显存、起始行与光标、dmem 四种位宽、栈顶、LED 与开关、PS/2、FIFO 语义、串口 MMIO |
 | `gfx_tb.v` | 外设级 | 调色板读回、帧缓冲字节写、清屏引擎周期数、2 倍放大、字符叠加 |
+| `audio_tb.v` | 外设级 | 48kHz 采样数、A4 音高、包络上升与释放、PWM 载波与中点占空比、高阻静音 |
 | `sys_uart_tb.v` | 系统级 | 串口上的终端输出、`ESC L` 装载小程序、imem/dmem/`cpu_hold`/PC |
-| `sys_top_tb.v` | 全系统 | 真实 C 程序、PS/2 敲键、扫雷、`gfx test` |
+| `sys_top_tb.v` | 全系统 | 真实 C 程序、PS/2 敲键、扫雷、`gfx test`、`note 523` 的音频 MMIO |
 
 **`sys_mmio_tb.v`（外设级，快）**
 
@@ -437,7 +467,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 - 光标检查两项：把光标寄存器里的物理行减去 `top_row` 与当前行比较；等 VGA 扫描到光标格时，`cursor_here` 必须为 1。第二项能抓到"物理行直接和扫描行比较"的错误，滚屏后物理行是 30，屏幕上没有第 30 行，光标就画不出来。
 - 第二阶段复位后单独测命令与 Ctrl 组合键，复位不会清数据段，历史命令要先 `history clear` 才能算准行号。
 - 第三阶段用 `mi` + Tab 补全进入 `mines 7`，按固定种子逐格比对棋盘，覆盖翻开、洪泛、插旗、踩雷、重开、退出。
-- 仿真时间约 163ms，Vivado 里不要用默认 1000ns，testbench 内部超时保护 300ms。
+- 仿真时间约 167ms，Vivado 里不要用默认 1000ns，testbench 内部超时保护 300ms。
 - 先在本机用 iverilog 做语法和行为预检：
 
 ```bash
@@ -484,6 +514,10 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | 加载器 | `ESC L` 回 `LOADER`，装载后 `#R` 释放 CPU，程序从头运行 |
 | `gfx test` | 8 条等宽彩条、全宽渐变、圆与交叉线，状态栏叠在图形上 |
 | `gfx plasma`、`stars`、`cube`、`mandel` | 连续运行流畅，任意键退出后终端正常 |
+| `beep 440 500` | 耳机里是 A4，无爆音；默认 32 不吵，`vol 64` 能明显提高响度 |
+| `note 523` / `note 0` | 持续音开始和停止，停止后没有残留噪声 |
+| `piano` | A W S E D F T G Y H U J K 发出 C4 到 C5，上下键换八度，Q 退出 |
+| `music 1` | 小星星旋律完整，Ctrl+C 能立即停止 |
 | 长时间运行 | 不花屏、不死机 |
 
 ### 6.3 常见故障定位
@@ -496,6 +530,8 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 - **Tab、方向键没反应**：先看数码管显示的按键字节，Tab 应为 `09`，方向键应为 `11` 到 `14`；若是 `00`，说明扫描码没进 `ps2_ascii` 的对应分支。
 - **程序不跑或跑飞**：看 `main.dump` 的入口地址和 `sp`；确认 `imem`/`dmem` 的 `$readmemh` 文件确实加载；确认复位后 PC 为 0。
 - **板上有显示但 C 程序行为不对**：先只用汇编写显存和读键盘验证硬件，再逐步换 C；用 `main.dump` 反查编译器生成的 `sb`/`lbu` 地址。
+- **音频无声**：量 `AUD_PWM` A11，`note 440` 时应有 390kHz 方波，静音时是高阻；确认 `AUD_SD` D12 为 1、XDC 没有把 `AUD_PWM` 写成推挽、耳机是 TRS 三段。先用出厂 demo 确认音频口和放大器。
+- **音高不对**：`note 440` 时读 `AUD_STEP0` 应为 39370320；频率按 `f * 89478` 计算，改采样率要同步改 `sys_audio.v` 的 `SAMPLE_HZ` 和软件常数。
 - **综合时间长或失败**：检查可综合代码里是否误用了 `for`/`while` 循环或其它不可综合语句；检查是否把大数组写成了多驱动；确认 BRAM 没被推断成寄存器堆。
 
 ## 7. 扩展路线
@@ -515,7 +551,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | 优先级 | 扩展 | 预计 | 风险 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | P0 | 串口控制台 + 串口加载器 | 1–2 天 | 低 | 一根 USB 线就能输入输出；改软件不用重新综合 |
-| P0 | PWM 音频、键盘钢琴、音乐 | 1 天 | 低 | 新增 3.5mm 音频输出，`refs/02` |
+| P0 | PWM 音频、键盘钢琴、音乐 | 1 天 | 低 | 已完成，新增 3.5mm 音频输出，`refs/02` |
 | P1 | 以太网 MDIO 自检、ping、UDP | 4–8 天 | 高 | 新增 RJ-45；先过 MDIO 自检，失败就停 |
 | P1 | RV32IM + `-O2` + `bench` | 1–2 天 | 低 | 乘法单周期，除法多周期阻塞；报告有性能数据 |
 | P1 | 图形模式、绘图库、演示 | 3–5 天 | 中 | 320×240×8bpp 显存 76.8KB，字符层叠加 |
@@ -527,13 +563,13 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 当前按至多两周排，主线是路线 E，围绕音频和以太网两个新接口：
 
-1. 串口控制台和加载器，解决输入输出和迭代效率。
-2. 音频，`beep`、`piano`、`music`。
+1. 串口控制台和加载器，解决输入输出和迭代效率，已完成。
+2. 音频，`beep`、`note`、`piano`、`music`，已完成。
 3. 以太网阶段 0：50MHz、复位、MDIO 读 PHY ID 和 link；失败就转路线 B1。
 4. 以太网阶段 1–2：RMII、ARP、ICMP ping，顺利的话加 UDP。
 5. RV32IM 和 `-O2`，用 `bench` 量化提升；以太网提前完成时换成 CSR 或图形。
 
-路线 B1 是以太网不通时的系统线：串口 → RV32IM → CSR/中断 → 音频 → 图形。路线 B2 是演示优先：串口 → 音频 → 图形 → RV32IM → CSR/中断。`labextend.pdf` 里的 AM、xv6、DDR2、Cache 等进阶内容保留为长期路线，不在本次短期扩展里启动。
+路线 B1 是以太网不通时的系统线：串口 → RV32IM → CSR/中断 → 图形，音频已完成。路线 B2 是演示优先：串口 → 音频 → 图形 → RV32IM → CSR/中断，音频和图形都已完成。`labextend.pdf` 里的 AM、xv6、DDR2、Cache 等进阶内容保留为长期路线，不在本次短期扩展里启动。
 
 ## 8. 实验报告计划
 
@@ -587,4 +623,5 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 1. 跨行退格：硬件版 lab11 支持，C 版 `readline` 目前退到第 0 列就停住。基本验收不要求，需要时在软件里补。
 2. 主频 50MHz：先按 25MHz 验收，稳定后再试，同时改 `DIV_BITS` 和 XDC 的生成时钟 `-edges`。
-3. 中断、硬件乘除法、以太网等扩展：见 `EXTEND.md` 和第 7 节。串口和图形已经完成，音频按用户要求跳过。
+3. 中断、硬件乘除法、以太网等扩展：见 `EXTEND.md` 和第 7 节。串口、图形和音频已经完成。
+4. 音频上板检查暂时搁置：`audio_tb` 只验证波形和音高，实际音色、响度和耳机匹配留到以后。

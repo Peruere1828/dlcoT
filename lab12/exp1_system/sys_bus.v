@@ -56,6 +56,15 @@ module sys_bus #(
     output wire [7:0]  uart_tx_data,
     output wire        uart_tx_flush,
     output wire        uart_console_enable,
+    // 音频
+    output wire        aud_wr_ctrl,
+    output wire        aud_wr_step0,
+    output wire        aud_wr_step1,
+    output wire [31:0] aud_wdata,
+    output wire [31:0] aud_ctrl_val,
+    output wire [31:0] aud_step0_val,
+    output wire [31:0] aud_step1_val,
+    input  wire [31:0] aud_status,
     // 加载器写数据存储器
     input  wire        ld_we_dmem,
     input  wire [14:0] ld_addr,
@@ -74,6 +83,10 @@ module sys_bus #(
                       ADDR_UART_DAT= 32'h0070_0000,
                       ADDR_UART_ST = 32'h0070_0004,
                       ADDR_UART_CT = 32'h0070_0008,
+                      ADDR_AUD_CTRL= 32'h0080_0000,
+                      ADDR_AUD_STEP0=32'h0080_0004,
+                      ADDR_AUD_STEP1=32'h0080_0008,
+                      ADDR_AUD_ST  = 32'h0080_000C,
                       ADDR_GFX_CTRL= 32'h00A0_0000,
                       ADDR_GFX_PAL = 32'h00A0_0004,
                       ADDR_GFX_ST  = 32'h00A0_0008,
@@ -100,6 +113,9 @@ module sys_bus #(
     wire kbd_pop = we & (addr == ADDR_KBD_POP);
     wire wr_uart_dat = we & (addr == ADDR_UART_DAT);
     wire wr_uart_ctl = we & (addr == ADDR_UART_CT);
+    wire wr_aud_ctrl = we & (addr == ADDR_AUD_CTRL);
+    wire wr_aud_step0= we & (addr == ADDR_AUD_STEP0);
+    wire wr_aud_step1= we & (addr == ADDR_AUD_STEP1);
 
     assign char_we    = we & sel_char;
     assign char_waddr = addr[11:0];
@@ -110,6 +126,13 @@ module sys_bus #(
     assign gfx_wr_pix  = we & sel_fb;
     assign gfx_waddr   = addr[17:0];
     assign gfx_wdata   = datain;
+
+    // 音频写口: sys_audio 在 100MHz 域自己锁存, 这里同时保留一份影子
+    // 寄存器供 CPU 读回, 读回值不跨时钟域.
+    assign aud_wr_ctrl  = wr_aud_ctrl;
+    assign aud_wr_step0 = wr_aud_step0;
+    assign aud_wr_step1 = wr_aud_step1;
+    assign aud_wdata    = datain;
 
     // 数据存储器: 64KB, 16K 字
     wire [31:0] dmem_rdata;
@@ -154,6 +177,19 @@ module sys_bus #(
     reg [7:0]  uart_tx_data_r;
     reg        uart_tx_flush_r;
 
+    // 音频影子寄存器: 位定义与 sys_audio.v 一致
+    reg [31:0] aud_ctrl_r;
+    reg [31:0] aud_step0_r;
+    reg [31:0] aud_step1_r;
+
+    // 包络状态来自 100MHz 域, 只用于调试. 打两拍再读, 避免亚稳态.
+    (* ASYNC_REG = "TRUE" *) reg [15:0] aud_st_m;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] aud_st_s;
+
+    assign aud_ctrl_val  = aud_ctrl_r;
+    assign aud_step0_val = aud_step0_r;
+    assign aud_step1_val = aud_step1_r;
+
     assign uart_console_enable = uart_en;
     assign uart_tx_push        = uart_tx_push_r;
     assign uart_tx_data        = uart_tx_data_r;
@@ -174,6 +210,11 @@ module sys_bus #(
         uart_tx_push_r  = 1'b0;
         uart_tx_data_r  = 8'd0;
         uart_tx_flush_r = 1'b0;
+        aud_ctrl_r      = 32'd0;
+        aud_step0_r     = 32'd0;
+        aud_step1_r     = 32'd0;
+        aud_st_m        = 16'd0;
+        aud_st_s        = 16'd0;
     end
 
     always @(negedge clk) begin
@@ -194,7 +235,15 @@ module sys_bus #(
             uart_rx_seen    <= 1'b0;
             uart_rx_fe_st   <= 1'b0;
             uart_tx_data_r  <= 8'd0;
+            aud_ctrl_r      <= 32'd0;
+            aud_step0_r     <= 32'd0;
+            aud_step1_r     <= 32'd0;
+            aud_st_m        <= 16'd0;
+            aud_st_s        <= 16'd0;
         end else begin
+            aud_st_m <= aud_status[15:0];
+            aud_st_s <= aud_st_m;
+
             if (wr_top) top_row_r <= datain[4:0];
             if (wr_cur) cursor_r  <= datain[11:0];
             if (wr_led) led_r     <= datain[14:0];
@@ -205,6 +254,14 @@ module sys_bus #(
                 uart_tx_push_r <= 1'b1;
                 uart_tx_data_r <= datain[7:0];
             end
+
+            // 音频寄存器影子
+            if (wr_aud_ctrl)
+                aud_ctrl_r  <= datain;
+            if (wr_aud_step0)
+                aud_step0_r <= datain;
+            if (wr_aud_step1)
+                aud_step1_r <= datain;
 
             // 控制寄存器 bit0 使能, bit1 清空发送 FIFO, bit2 清粘滞标志
             if (wr_uart_ctl) begin
@@ -281,6 +338,10 @@ module sys_bus #(
                 ADDR_UART_ST: dataout = {27'b0, uart_rx_seen, uart_rx_fe_st,
                                          kbd_overflow, uart_tx_full, kbd_valid};
                 ADDR_UART_CT: dataout = {31'b0, uart_en};
+                ADDR_AUD_CTRL:  dataout = aud_ctrl_r;
+                ADDR_AUD_STEP0: dataout = aud_step0_r;
+                ADDR_AUD_STEP1: dataout = aud_step1_r;
+                ADDR_AUD_ST:    dataout = {16'b0, aud_st_s};
                 default:      dataout = 32'b0;
             endcase
         end

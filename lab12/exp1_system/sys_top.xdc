@@ -1,5 +1,6 @@
 ## lab12 exp1_system 引脚约束 (Nexys A7-100T, XC7A100T-1CSG324C)
-## 上板文件: sys_top.v + rv32ip.v + main.hex + main_d.hex + vga_font.txt + sys_top.xdc
+## 上板文件: 7 个 RTL + main.hex + main_d.hex + vga_font.txt + sys_top.xdc
+## 音频: AUD_PWM=A11 开漏输出, AUD_SD=D12 恒为 1
 ## CPU_RESETN=C12 / BTNC=N17 复位, SW[15:0] 开关, LED[15:0] 指示灯
 ## AN/HEX 八位数码管, PS2_CLK=F4 PS2_DATA=B2 USB HID 键盘, VGA 接显示器
 ## 引脚全部从仓库根目录 ref.xdc 复制, 不要自行修改
@@ -106,3 +107,8 @@ set_property -dict { PACKAGE_PIN D7    IOSTANDARD LVCMOS33 } [get_ports { VGA_B[
 set_property -dict { PACKAGE_PIN D8    IOSTANDARD LVCMOS33 } [get_ports { VGA_B[3] }];
 set_property -dict { PACKAGE_PIN B11   IOSTANDARD LVCMOS33 } [get_ports { VGA_HS }];
 set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS }];
+
+## 音频输出 (3.5mm J8). AUD_PWM 必须开漏驱动, 高电平靠板上上拉建立,
+## 因此代码里只驱动 0 或 z, 不要推挽输出 1. AUD_SD 接 1 打开放大器.
+set_property -dict { PACKAGE_PIN A11   IOSTANDARD LVCMOS33 } [get_ports { AUD_PWM }];
+set_property -dict { PACKAGE_PIN D12   IOSTANDARD LVCMOS33 } [get_ports { AUD_SD }];

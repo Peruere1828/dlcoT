@@ -32,6 +32,7 @@ module sys_top_tb;
     wire [15:0] LED;
     wire        VGA_HS, VGA_VS;
     wire [3:0]  VGA_R, VGA_G, VGA_B;
+    wire        AUD_PWM, AUD_SD;
 
     integer errors = 0;
 
@@ -55,7 +56,9 @@ module sys_top_tb;
         .VGA_VS    (VGA_VS),
         .VGA_R     (VGA_R),
         .VGA_G     (VGA_G),
-        .VGA_B     (VGA_B)
+        .VGA_B     (VGA_B),
+        .AUD_PWM   (AUD_PWM),
+        .AUD_SD    (AUD_SD)
     );
 
     // ------------------------------------------------------------------
@@ -577,7 +580,7 @@ module sys_top_tb;
 
         expect_row(25, 6, "> help");
         expect_row(26, 70, "cmds: hello time fib calc mem echo led sw mines gfx history clear help");
-        expect_row(27, 52, "keys: Left/Right move, Up/Down history, Tab complete");
+        expect_row(27, 64, "audio: beep note piano music vol; keys: Left/Right, Up/Down, Tab");
         expect_row(28, 2, "> ");
 
         // ---------------- 上下方向键调历史 ----------------
@@ -972,6 +975,39 @@ module sys_top_tb;
         if (!(scr(0, 0) === 8'h3E && scr(0, 1) === 8'h20)) begin
             errors = errors + 1;
             $display("MISMATCH: 退出图形模式后没有回到命令行");
+        end
+
+        // ---------------- 音频 ----------------
+        // 默认音量必须是安全的 32, 再验证命令解析、MMIO 译码和相位步长
+        type_line("vol");
+        key_enter;
+        wait_prompt(2);
+        expect_row(1, 7, "vol: 32");
+
+        // note 523 的声音本身由 audio_tb 检查
+        type_line("note 523");
+        key_enter;
+        wait_prompt(4);
+        if (u_dut.u_audio.step0 !== (523 * 89478)) begin
+            errors = errors + 1;
+            $display("MISMATCH audio: step0=%0d, expected %0d",
+                     u_dut.u_audio.step0, 523 * 89478);
+        end
+        if (u_dut.u_audio.gate0 !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH audio: note 523 后 gate0=0");
+        end
+        if (u_dut.AUD_SD !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH audio: AUD_SD=%b, expected 1", u_dut.AUD_SD);
+        end
+
+        type_line("note 0");
+        key_enter;
+        wait_prompt(6);
+        if (u_dut.u_audio.gate0 !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH audio: note 0 后 gate0 仍为 1");
         end
 
         // ---------------- 结果 ----------------

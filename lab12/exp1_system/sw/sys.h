@@ -36,6 +36,27 @@
 #define KBD_VALID   0x1u
 #define KBD_OVF     0x2u
 
+/* 音频: 双通道正弦波, 48kHz 采样, 8 位 PWM
+ * 相位步长 step = f * 2^32 / 48000, 用 step = f * 89478 近似, 误差约 5ppm.
+ */
+#define AUD_CTRL    0x00800000u   /* bit0 使能, bit1 通道 0, bit2 通道 1, bit[15:8] 音量 */
+#define AUD_STEP0   0x00800004u   /* 通道 0 相位步长 */
+#define AUD_STEP1   0x00800008u   /* 通道 1 相位步长 */
+#define AUD_STATUS  0x0080000Cu   /* 只读: {env1[7:0], env0[7:0]} */
+
+#define AUD_EN      0x01u
+#define AUD_GATE0   0x02u
+#define AUD_GATE1   0x04u
+#define AUD_VOL(s)  (((u32)(s) & 0xffu) << 8)
+
+#define AUD_MIN_HZ      20u
+#define AUD_MAX_HZ      20000u
+#define AUD_VOL_MAX     255u
+#define AUD_DEFAULT_VOL 32u       /* 与 sys_top 的 AUD_DEFAULT_VOL 保持一致 */
+#define BEEP_DEFAULT_HZ 440u
+#define BEEP_DEFAULT_MS 200u
+#define BEEP_MAX_MS     5000u
+
 /* 图形层: 320x240, 8 位索引色, 帧缓冲地址 y*320 + x */
 #define GFX_CTRL    0x00A00000u   /* bit0 图形模式, bit1 清屏(自清), bit[15:8] 调色板地址 */
 #define GFX_PAL     0x00A00004u   /* 调色板数据, 低 12 位 RGB444 */
@@ -113,6 +134,17 @@ const char *cmd_name(u32 i);
 
 /* 扫雷小游戏 */
 void mines_run(u32 seed);
+
+/* 音频: 乐谱解码、单音、钢琴与音乐播放 */
+void audio_init(void);
+void audio_volume(u32 v);
+u32  audio_volume_get(void);
+void audio_beep(u32 freq, u32 ms);
+void audio_note(u32 freq);
+void audio_piano(void);
+u32  audio_song_count(void);
+const char *audio_song_name(u32 i);
+void audio_music(u32 n);
 
 /* 图形层 */
 void gfx_init(void);

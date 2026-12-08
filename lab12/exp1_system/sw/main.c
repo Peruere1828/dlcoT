@@ -10,6 +10,11 @@
  *   sw            显示拨动开关的值
  *   mines [种子]  扫雷小游戏, 不带种子就用毫秒计数
  *   gfx <演示>    图形模式: test / plasma / stars / cube / mandel / off
+ *   beep [f] [ms] 响一声, 默认 440Hz 200ms
+ *   note <f>      持续音, note 0 停止
+ *   piano         键盘钢琴, A W S E D F T G Y H U J K, 上下键换八度, Q 退出
+ *   music [n]     播放曲谱, 不带参数列出曲目
+ *   vol [0-255]   设置音量, 不带参数显示当前值; 复位默认 32
  *   history       列出最近 8 条命令
  *   clear         清屏
  *   help          显示命令列表
@@ -115,7 +120,9 @@ static u32 fib(u32 n)
 /* 命令表: Tab 补全查这张表, 加新命令时只改这里和 run_command 的分派 */
 static const char *const g_cmds[] = {
     "hello", "help", "time", "fib", "calc", "mem",
-    "echo", "led", "sw", "mines", "gfx", "history", "clear"
+    "echo", "led", "sw", "mines", "gfx",
+    "beep", "note", "piano", "music", "vol",
+    "history", "clear"
 };
 
 u32 cmd_count(void)
@@ -395,7 +402,7 @@ static void run_command(char *s)
         }
     } else if (streq(name, "help")) {
         puts("cmds: hello time fib calc mem echo led sw mines gfx history clear help\n");
-        puts("keys: Left/Right move, Up/Down history, Tab complete\n");
+        puts("audio: beep note piano music vol; keys: Left/Right, Up/Down, Tab\n");
     } else if (streq(name, "echo")) {
         puts(arg);
         putch('\n');
@@ -441,6 +448,93 @@ static void run_command(char *s)
         } else {
             puts("gfx: test|plasma|stars|cube|mandel|off\n");
         }
+    } else if (streq(name, "beep")) {
+        u32 f = BEEP_DEFAULT_HZ;
+        u32 d = BEEP_DEFAULT_MS;
+        char *a2 = arg;
+
+        while ((*a2 != '\0') && (*a2 != ' '))
+            a2++;
+        if (*a2 == ' ') {
+            *a2 = '\0';
+            a2 = skip_space(a2 + 1);
+        } else {
+            a2 = 0;
+        }
+
+        if ((*arg != '\0') && !parse_uint(arg, &f)) {
+            puts("beep: bad frequency\n");
+        } else if ((a2 != 0) && (*a2 != '\0') && !parse_uint(a2, &d)) {
+            puts("beep: bad duration\n");
+        } else {
+            if (f < AUD_MIN_HZ)
+                f = AUD_MIN_HZ;
+            if (f > AUD_MAX_HZ)
+                f = AUD_MAX_HZ;
+            if (d == 0u)
+                d = 1u;
+            if (d > BEEP_MAX_MS)
+                d = BEEP_MAX_MS;
+            audio_beep(f, d);
+            puts("beep: ");
+            put_dec((int)f);
+            puts(" Hz ");
+            put_dec((int)d);
+            puts(" ms\n");
+        }
+    } else if (streq(name, "note")) {
+        u32 f;
+
+        if (*arg == '\0') {
+            puts("note: missing frequency, 0 stops\n");
+        } else if (!parse_uint(arg, &f)) {
+            puts("note: bad frequency\n");
+        } else if (f > AUD_MAX_HZ) {
+            puts("note: frequency too high, max 20000\n");
+        } else {
+            audio_note(f);
+            if (f == 0u)
+                puts("note: off\n");
+            else {
+                puts("note: ");
+                put_dec((int)f);
+                puts(" Hz\n");
+            }
+        }
+    } else if (streq(name, "piano")) {
+        audio_piano();
+    } else if (streq(name, "music")) {
+        u32 n;
+
+        if (*arg == '\0') {
+            puts("music:\n");
+            for (n = 0; n < audio_song_count(); n++) {
+                putch(' ');
+                put_dec((int)(n + 1u));
+                putch(' ');
+                puts(audio_song_name(n));
+                putch('\n');
+            }
+        } else if (!parse_uint(arg, &n) || (n < 1u) || (n > audio_song_count())) {
+            puts("music: bad song\n");
+        } else {
+            audio_music(n);
+        }
+    } else if (streq(name, "vol")) {
+        u32 v;
+
+        if (*arg == '\0') {
+            puts("vol: ");
+            put_dec((int)audio_volume_get());
+            putch('\n');
+        } else if (!parse_uint(arg, &v)) {
+            puts("vol: bad value\n");
+        } else {
+            audio_volume(v);
+            puts("vol: ");
+            put_dec((int)(v > AUD_VOL_MAX ? AUD_VOL_MAX : v));
+            putch('\n');
+        }
     } else if (streq(name, "history")) {
         if (streq(arg, "clear"))
             history_clear();
@@ -465,6 +559,7 @@ int main(void)
     int n;
 
     vga_init();
+    audio_init();
 
     REG32(LED_REG) = 0x0001u;
     puts("RV32I System  lab12\n");

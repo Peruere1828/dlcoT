@@ -11,11 +11,12 @@
 //   sys_video.v    VGA 时序、字符显存与字模、图形帧缓冲与调色板
 //   sys_keyboard.v PS/2 帧接收与扫描码转 ASCII
 //   sys_serial.v   串口收发、字节转键盘码、硬件加载器
+//   sys_audio.v    双通道正弦波、包络与 8 位 PWM 音频
 //
-// 数据文件: main.hex 指令初始化, main_d.hex 数据初始化, vga_font.txt 字模.
-// 这些文件也要加入工程, 顶层设为 sys_top. $readmemh 的默认路径是相对的,
-// Vivado 找不到时用下面的 MAIN_HEX_FILE / MAIN_D_HEX_FILE / FONT_FILE
-// 参数改成绝对路径.
+// 数据文件: main.hex 指令初始化, main_d.hex 数据初始化, vga_font.txt 字模,
+// sine256.hex 正弦表. 这些文件也要加入工程, 顶层设为 sys_top.
+// $readmemh 的默认路径是相对的, Vivado 找不到时用下面的四个字符串参数
+// 改成绝对路径.
 //
 // 板上操作:
 //   CPU_RESETN 或 BTNC 复位, 复位后屏幕清空并显示提示符
@@ -39,6 +40,10 @@
 //   0x0070_0004         串口状态: bit0 键盘有数据, bit1 发送满, bit2 键盘溢出,
 //                       bit3 接收帧错误(粘滞), bit4 收到过字节(粘滞)
 //   0x0070_0008         串口控制
+//   0x0080_0000         音频控制: bit0 使能, bit1 通道 0, bit2 通道 1, bit[15:8] 音量
+//   0x0080_0004         音频通道 0 相位步长
+//   0x0080_0008         音频通道 1 相位步长
+//   0x0080_000C         音频状态: {env1, env0}, 只读
 //   0x00A0_0000         图形控制: bit0 图形模式, bit1 清屏(自清), bit[15:8] 调色板地址
 //   0x00A0_0004         调色板数据, 低 12 位 RGB444
 //   0x00A0_0008         图形状态: bit0 清屏忙, bit1 场消隐
@@ -57,16 +62,19 @@
 module sys_top #(
     parameter integer POR_BITS  = 19,   // 上电复位计数位宽, 计数到 2^18 约 2.6ms
     parameter integer SCAN_BITS = 15,   // 数码管扫描分频
+    parameter integer AUD_DEFAULT_VOL = 32, // 音频复位默认音量 0-255
     // $readmemh 的初始化文件. 默认用相对路径, iverilog 在 exp1_system 目录下运行.
     // Vivado 在工程目录下综合时找不到相对路径, 可以在综合设置的
-    // Generics/Parameters 里把这三个参数改成绝对路径, 例如
+    // Generics/Parameters 里把这四个参数改成绝对路径, 例如
     //   MAIN_HEX_FILE   = "D:/Code/vivado/lab12/main.hex"
     //   MAIN_D_HEX_FILE = "D:/Code/vivado/lab12/main_d.hex"
     //   FONT_FILE       = "D:/Code/vivado/lab12/vga_font.txt"
+    //   SINE_FILE       = "D:/Code/vivado/lab12/sine256.hex"
     // Verilog 字符串里用正斜杠, 不要用反斜杠.
     parameter [8*255:0] MAIN_HEX_FILE   = "main.hex",
     parameter [8*255:0] MAIN_D_HEX_FILE = "main_d.hex",
-    parameter [8*255:0] FONT_FILE       = "vga_font.txt"
+    parameter [8*255:0] FONT_FILE       = "vga_font.txt",
+    parameter [8*255:0] SINE_FILE       = "sine256.hex"
 ) (
     input  wire        CLK100MHZ,
     input  wire        CPU_RESETN,
@@ -85,7 +93,9 @@ module sys_top #(
     output wire        VGA_VS,
     output wire [3:0]  VGA_R,
     output wire [3:0]  VGA_G,
-    output wire [3:0]  VGA_B
+    output wire [3:0]  VGA_B,
+    output wire        AUD_PWM,       // 开漏, A11
+    output wire        AUD_SD         // 放大器使能, D12
 );
 
     // ------------------------------------------------------------------
@@ -298,6 +308,12 @@ module sys_top #(
     wire [31:0] gfx_ctrl_val, gfx_pal_val, gfx_status_val;
     wire        gfx_mode;
 
+    // 音频寄存器与写口
+    wire        aud_wr_ctrl, aud_wr_step0, aud_wr_step1;
+    wire [31:0] aud_wdata;
+    wire [31:0] aud_ctrl_val, aud_step0_val, aud_step1_val;
+    wire [31:0] aud_status;
+
     sys_bus #(.DMEM_INIT_FILE(MAIN_D_HEX_FILE)) u_bus (
         .clk          (cpu_clk),
         .reset        (sys_reset_cpu_clk),
@@ -335,6 +351,14 @@ module sys_top #(
         .uart_tx_data       (uart_tx_data_cpu),
         .uart_tx_flush      (uart_tx_flush_cpu),
         .uart_console_enable(uart_console_enable),
+        .aud_wr_ctrl  (aud_wr_ctrl),
+        .aud_wr_step0 (aud_wr_step0),
+        .aud_wr_step1 (aud_wr_step1),
+        .aud_wdata    (aud_wdata),
+        .aud_ctrl_val (aud_ctrl_val),
+        .aud_step0_val(aud_step0_val),
+        .aud_step1_val(aud_step1_val),
+        .aud_status   (aud_status),
         .ld_we_dmem   (ld_we_dmem),
         .ld_addr      (ld_addr),
         .ld_data      (ld_data)
@@ -365,6 +389,25 @@ module sys_top #(
         .vga_r         (VGA_R),
         .vga_g         (VGA_G),
         .vga_b         (VGA_B)
+    );
+
+    // ------------------------------------------------------------------
+    // 音频: 100MHz 域, 48kHz 采样, 390.6kHz PWM
+    // ------------------------------------------------------------------
+
+    sys_audio #(
+        .SINE_FILE   (SINE_FILE),
+        .DEFAULT_VOL (AUD_DEFAULT_VOL)
+    ) u_audio (
+        .clk       (CLK100MHZ),
+        .reset     (reset_raw),
+        .wr_ctrl   (aud_wr_ctrl),
+        .wr_step0  (aud_wr_step0),
+        .wr_step1  (aud_wr_step1),
+        .wdata     (aud_wdata),
+        .status    (aud_status),
+        .pwm       (AUD_PWM),
+        .sd        (AUD_SD)
     );
 
     // ------------------------------------------------------------------

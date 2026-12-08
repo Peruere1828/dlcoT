@@ -58,6 +58,12 @@ module sys_mmio_tb;
     wire [17:0] gfx_waddr;
     wire [31:0] gfx_wdata;
 
+    // 音频: 本 tb 不例化 sys_audio, 只检查总线影子寄存器
+    wire        aud_wr_ctrl, aud_wr_step0, aud_wr_step1;
+    wire [31:0] aud_wdata;
+    wire [31:0] aud_ctrl_val, aud_step0_val, aud_step1_val;
+    wire [31:0] aud_status = 32'h0;
+
     // 键盘
     wire        kbd_push;
     wire [7:0]  kbd_ch;
@@ -124,6 +130,14 @@ module sys_mmio_tb;
         .uart_tx_data  (uart_tx_data),
         .uart_tx_flush (uart_tx_flush),
         .uart_console_enable (uart_console_enable),
+        .aud_wr_ctrl  (aud_wr_ctrl),
+        .aud_wr_step0 (aud_wr_step0),
+        .aud_wr_step1 (aud_wr_step1),
+        .aud_wdata    (aud_wdata),
+        .aud_ctrl_val (aud_ctrl_val),
+        .aud_step0_val(aud_step0_val),
+        .aud_step1_val(aud_step1_val),
+        .aud_status   (aud_status),
         .ld_we_dmem (1'b0),
         .ld_addr    (15'd0),
         .ld_data    (32'd0)

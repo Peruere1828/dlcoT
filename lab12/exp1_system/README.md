@@ -1,6 +1,6 @@
 # exp1_system
 
-lab12 计算机系统工程：RV32I CPU + 字符显存 + PS/2 键盘 + VGA 显示，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台和硬件加载器。总体设计见 `../PLAN.md`。
+lab12 计算机系统工程：RV32I CPU + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台和硬件加载器。总体设计见 `../PLAN.md`。
 
 ## 1. 构建文件清单
 
@@ -14,12 +14,14 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `sys_video.v` | 640×480 VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
 | `sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
 | `sys_serial.v` | 115200 串口收发、字节转键盘控制码、硬件加载器 |
+| `sys_audio.v` | 双通道正弦波、包络、48kHz 采样与 8 位 PWM，开漏音频输出 |
+| `sine256.hex` | 256 点 8 位正弦表，`tools/make_sine.py` 生成 |
 | `main.hex` | 指令存储器初始化，`sw/Makefile` 生成 |
 | `main_d.hex` | 数据存储器初始化，`sw/Makefile` 生成，已补齐到 16384 字 |
 | `vga_font.txt` | 256 字符 × 16 行字模，从 `lab11/exp1_charterm/vga_font.txt` 复制，即林同学修正过的版本 |
-| `sys_top.xdc` | 引脚约束，引脚全部从仓库根目录 `ref.xdc` 复制，新增 C4/D4/D3/E5 四个串口引脚 |
+| `sys_top.xdc` | 引脚约束，引脚全部从仓库根目录 `ref.xdc` 复制，含串口 C4/D4/D3/E5 与音频 A11/D12 |
 
-`main.hex`、`main_d.hex`、`vga_font.txt` 必须作为设计源文件一起加入工程。`$readmemh` 的路径按 Vivado 的运行目录解析，不是按源文件目录；默认的相对路径在 iverilog 下从 `exp1_system` 运行没问题，在 Vivado 里可能找不到。`sys_top` 有三个字符串参数可以覆盖路径，见 1.1。
+`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex` 必须作为设计源文件一起加入工程。`$readmemh` 的路径按 Vivado 的运行目录解析，不是按源文件目录；默认的相对路径在 iverilog 下从 `exp1_system` 运行没问题，在 Vivado 里可能找不到。`sys_top` 有四个字符串参数可以覆盖路径，见 1.1。
 
 ### 1.1 Vivado 找不到 hex 文件
 
@@ -30,13 +32,16 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `MAIN_HEX_FILE` | `main.hex` | 指令存储器初始化 |
 | `MAIN_D_HEX_FILE` | `main_d.hex` | 数据存储器初始化 |
 | `FONT_FILE` | `vga_font.txt` | 字模 ROM 初始化 |
+| `SINE_FILE` | `sine256.hex` | 音频正弦表初始化 |
+| `AUD_DEFAULT_VOL` | `32` | 音频复位默认音量，0–255 |
 
-在 Vivado 里把 `sys_top` 设为顶层后，打开 Synthesis Settings 的 Generics/Parameters 页，填上三个参数的绝对路径。Windows 用正斜杠，例如：
+在 Vivado 里把 `sys_top` 设为顶层后，打开 Synthesis Settings 的 Generics/Parameters 页，填上四个文件路径参数的绝对路径；`AUD_DEFAULT_VOL` 是音量，按需修改。Windows 用正斜杠，例如：
 
 ```text
 MAIN_HEX_FILE   = D:/Code/vivado/lab12/main.hex
 MAIN_D_HEX_FILE = D:/Code/vivado/lab12/main_d.hex
 FONT_FILE       = D:/Code/vivado/lab12/vga_font.txt
+SINE_FILE       = D:/Code/vivado/lab12/sine256.hex
 ```
 
 也可以直接在 Tcl Console 里设置：
@@ -46,10 +51,11 @@ set_property generic {
     MAIN_HEX_FILE="D:/Code/vivado/lab12/main.hex"
     MAIN_D_HEX_FILE="D:/Code/vivado/lab12/main_d.hex"
     FONT_FILE="D:/Code/vivado/lab12/vga_font.txt"
+    SINE_FILE="D:/Code/vivado/lab12/sine256.hex"
 } [get_filesets sources_1]
 ```
 
-路径换成你工程里三个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
+路径换成你工程里四个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
 
 仿真用的 testbench 不需要加入工程：
 
@@ -57,12 +63,14 @@ set_property generic {
 | :--- | :--- |
 | `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口与图形 MMIO |
 | `gfx_tb.v` | 图形层自检，覆盖调色板、字节写、清屏引擎、2 倍放大与字符叠加 |
+| `audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
 | `sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
 | `uart_tb.v` | 串口收发与键映射自检 |
 | `loader_tb.v` | 加载器协议自检 |
 | `sys_uart_tb.v` | 全系统串口控制台与加载器自检 |
 | `sw/` | C 软件工程 |
 | `tools/serial_load.py` | 主机侧串口加载脚本，依赖 `pyserial`，`--dry-run` 不需要 |
+| `tools/make_sine.py` | 生成 `sine256.hex`，改正弦表时重新运行 |
 
 ## 2. 板上操作
 
@@ -71,6 +79,7 @@ set_property generic {
 | `CPU_RESETN`、`BTNC` | 复位，松开后屏幕清空并显示提示符 |
 | USB HID 口 | PS/2 键盘，接键盘后即可输入 |
 | J6 USB-UART | 串口控制台与加载器，115200 8N1，无流控，PC 终端关闭本地回显 |
+| J8 音频口 | 3.5mm 单声道耳机或有源音箱，`AUD_SD` 恒为 1，音量较大 |
 | VGA 口 | 显示器，分辨率 640×480@60Hz |
 | `LED[15]` | 约 1Hz 心跳，说明时钟与定时器在运行 |
 | `LED[14:0]` | 软件写 `0x0060_0000` 的值 |
@@ -96,6 +105,11 @@ hello | time | fib n | help
 | `mem <地址> [个数]` | 按字打印数据地址空间，默认 8 个字，最多 32 个 |
 | `mines [种子]` | 扫雷小游戏，9×9 / 10 雷；不带种子时用毫秒计数 |
 | `gfx <演示>` | 图形模式，演示有 `test`、`plasma`、`stars`、`cube`、`mandel`，`gfx off` 回到字符模式 |
+| `beep [频率] [毫秒]` | 响一声，默认 440Hz、200ms |
+| `note <频率>` | 持续音，`note 0` 停止 |
+| `piano` | 键盘钢琴，A W S E D F T G Y H U J K，上下键换八度，Q 退出 |
+| `music [曲号]` | 播放曲谱，不带参数列出 `twinkle`、`ode`、`tigers` 三首 |
+| `vol [0-255]` | 设置音量，不带参数显示当前值；复位默认 32，约为满量程的 1/8 |
 | `echo <文字>` | 原样打印参数 |
 | `led <值>` | 写 `LED[14:0]`，`0x` 开头按十六进制，否则十进制 |
 | `sw` | 打印拨动开关的值，如 `sw: 0xa55a` |
@@ -149,7 +163,7 @@ J6 的 FT2232 同时提供 JTAG 下载和一路 USB-UART，不需要扩展坞。
 | `00500093` | 写入一个 32 位字，地址加一 |
 | `#R` | 释放 CPU，从 0 开始运行，回 `OK` |
 
-`main.hex` 和 `main_d.hex` 本身就是 `@字地址` 加 8 位十六进制字，主机脚本只在前面加 `#I` 或 `#D`、必要时加 `#C`，末尾加 `#R`。`main_d.hex` 末尾为补满 16384 字而加的全零会被裁掉，当前实际发送 220 字。
+`main.hex` 和 `main_d.hex` 本身就是 `@字地址` 加 8 位十六进制字，主机脚本只在前面加 `#I` 或 `#D`、必要时加 `#C`，末尾加 `#R`。`main_d.hex` 末尾为补满 16384 字而加的全零会被裁掉，当前音频版本实际发送约 716 字。
 
 在 `exp1_system` 目录下：
 
@@ -161,6 +175,30 @@ python3 tools/serial_load.py --port /dev/ttyUSB1 --verbose main.hex main_d.hex
 Windows 把 `--port` 换成 `COM4` 一类。没有 `pyserial` 时可以先跑 `--dry-run`，只统计字数。下载完成后 CPU 自动从头运行，改 C 代码只需重新编译和加载，不用重新综合、实现、生成比特流。
 
 如果脚本找不到串口，先 `ls /dev/ttyUSB*` 或看设备管理器；J6 的 FT2232 一般给出两个口，串口是第二个。如果进不了加载器，先确认终端能通过串口在 VGA 上打出字符；输入都不通时不要怀疑加载器协议。
+
+### 2.3 音频输出
+
+音频硬件在 `sys_audio.v`。100MHz 时钟用 27 位累加器分出 48kHz 采样，两路 32 位相位累加器查 256 点正弦表，包络每采样加一或减一，两路按音量和包络加权后送 8 位 PWM。PWM 计数器自由运行，载波为 $100\text{MHz}/256=390.6\text{kHz}$，经过板上低通滤波得到模拟电压。
+
+`AUD_PWM` 必须开漏驱动，代码只输出 `0` 或 `z`，高电平由板上上拉到模拟 3.3V；`AUD_SD` 直接接 1。XDC 里 A11 是 `AUD_PWM`，D12 是 `AUD_SD`，不要改成推挽输出。
+
+软件在 `sw/audio.c`。频率按 $f \times 89478 \approx f \times 2^{32}/48000$ 换算成相位步长，440Hz 的误差约 5ppm。`beep` 和 `note` 直接开通道 0；`piano` 把 13 个键映射到 C4 到 C5，上下键换八度；`music` 把曲谱字符串解码成音名、八度和时值，逐音符播放，Ctrl+C 停止。曲谱格式是 `C4:300 E4:300 G4:600 R:200`，休止符也可以写 `R`。
+
+复位后的默认音量是 32，约为满量程的八分之一，第一次接耳机不会突然很响。听不清时用 `vol 64` 或更高逐步加大，`vol` 不带参数会打印当前值。绝对响度还取决于耳机灵敏度和放大器，默认值按“不高于正常交谈”留了余量，实际以耳朵舒适为准。
+
+```text
+> music
+music:
+ 1 twinkle
+ 2 ode
+ 3 tigers
+> music 1
+music: twinkle
+...
+music: done
+```
+
+没有耳机时可以用示波器看 A11，静音是全高阻，发声时是占空比随样本变化的 390kHz 方波。耳机用三段 TRS 插头；四段 TRRS 耳麦的麦克风环可能接触不良。`AUD_SD=1` 时音量明显偏大，第一次试听不要把耳机贴得太近。
 
 ## 3. 扫雷小游戏
 
@@ -220,6 +258,10 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | `0x0070_0000` | 4 B | 串口数据：写低 8 位发送，读低 8 位是最近收到的原始字节 | 读/写 |
 | `0x0070_0004` | 4 B | 串口状态：bit0 键盘 FIFO 有数据，bit1 发送 FIFO 满，bit2 键盘溢出，bit3 帧错误，bit4 收到过字节 | 读 |
 | `0x0070_0008` | 4 B | 串口控制：bit0 并入键盘使能，bit1 清发送 FIFO，bit2 清粘滞标志 | 写 |
+| `0x0080_0000` | 4 B | 音频控制：bit0 使能，bit1 通道 0，bit2 通道 1，bit[15:8] 音量 | 读/写 |
+| `0x0080_0004` | 4 B | 音频通道 0 相位步长 | 读/写 |
+| `0x0080_0008` | 4 B | 音频通道 1 相位步长 | 读/写 |
+| `0x0080_000C` | 4 B | 音频包络状态 `{env1, env0}` | 只读，调试 |
 | `0x00A0_0000` | 4 B | 图形控制：bit0 图形模式，bit1 清屏自清除，bit[15:8] 调色板地址 | 读/写 |
 | `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读/写 |
 | `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
@@ -255,7 +297,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 - `main.hex` 只有一个 `@00000000`；
 - `main_d.hex` 从 `@00000000` 开始，数据段较多时会出现第二个 `@` 段地址，加载器按出现顺序处理。
 
-当前 `main.hex` 约 6200 字，`main_d.hex` 补齐到 16384 字，但串口加载脚本只发送到最后一个非零字，实际约 220 字。可以用 dry-run 检查：
+当前 `main.hex` 约 7300 字，`main_d.hex` 补齐到 16384 字；加入音频曲谱和字符串后数据段约 700 字，串口加载脚本只发送到最后一个非零字。可以用 dry-run 检查：
 
 ```bash
 python3 tools/serial_load.py --dry-run main.hex main_d.hex
@@ -273,10 +315,10 @@ python3 tools/serial_load.py --dry-run main.hex main_d.hex
 
 ## 7. 仿真
 
-六个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
+七个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
 
 ```bash
-RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v"
+RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v"
 ```
 
 ```bash
@@ -300,12 +342,17 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s gfx_tb -o /tmp/gfx.out $RTL gfx_tb.v && vvp /tmp/gfx.out"
 
+# 音频, 约 45ms 仿真时间
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s audio_tb -o /tmp/audio.out sys_audio.v audio_tb.v && vvp /tmp/audio.out"
+
 # 全系统串口控制台与加载器, 约 20ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL sys_uart_tb.v && vvp /tmp/sys_uart.out"
 
-# 全系统, 约 163ms 仿真时间, 超时保护 300ms
+# 全系统, 约 167ms 仿真时间, 超时保护 300ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && vvp /tmp/sim.out"
@@ -317,11 +364,13 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 `gfx_tb` 只例化 `sys_video`，依次检查调色板写入与读回、帧缓冲字节写不覆盖相邻字节、清屏引擎 19200 个周期后落 busy、图形模式位置位与复位；最后等 VGA 扫到第 0、1 行，逐像素比对颜色：2 倍放大后的两个色块、帧缓冲为 0 处为黑、字符 `A` 的字模像素为白。这一项要 1.2ms 仿真时间，是 640×480 时序决定的。
 
+`audio_tb` 只例化 `sys_audio`。复位和关闭时检查 `AUD_PWM` 全高阻、`AUD_SD` 恒为 1；释放复位后数 2ms 内的采样使能，理论 96 个；写入 A4 的相位步长后等包络到满量程，用相位累加器最高位的翻转测 10 个周期，核对 440Hz；关闭门控后再等 6ms，包络必须回到 0；然后打开通道 1，检查两路包络都能到 255，再测 PWM 载波周期 2560ns、中点占空比 128/256。仿真时间约 45ms，比全系统短，调音频时优先跑这一项。
+
 `sys_top_tb` 分三个阶段。第一阶段装入真实的 C 程序，依次输入 `hello`、`fib 10`、`xyz`、按住 Shift 的 `Hello`、退格、`time`、`fib 46`、`fib 47`，连续输入 75 个字符验证行尾换行并在第二行行内改一个字符，再用左右方向键在行内插入、用 Tab 补全、用上下方向键翻历史、用 Home 和 Delete 改行，最后敲回车触发滚屏。第二阶段复位后测 `echo`、`sw`、`led`、`history`、`history clear`、`clear` 命令和 Ctrl+A/E/L/C/U 五个组合键，其中 Ctrl+C 另用一条跨两行的输入行验证，`^C` 必须打在第 2 行行尾；再测 `calc` 的四则运算、括号与除零、`mem` 读寄存器、`time` 的时:分:秒格式。命令之间逐字符比对显存内容；光标另外检查两项：读回光标的物理行并换算成屏幕行，以及等 VGA 扫描到光标格时 `cursor_here` 必须为 1。第三阶段用 `mi` + Tab 补成 `mines`，以固定种子 7 进入游戏，逐格比对棋盘：开局全隐藏、翻开左上角后的洪泛区域、插旗与取消、踩雷提示、`R` 重开、`Q` 退出回到命令行。
 
-最后一段输入 `gfx test`，用真实 C 程序写图形寄存器，检查硬件进入图形模式、帧缓冲里出现 8 条彩条的调色板序号，再敲任意键退出，确认模式位清零并回到命令行。
+最后一段输入 `gfx test`，用真实 C 程序写图形寄存器，检查硬件进入图形模式、帧缓冲里出现 8 条彩条的调色板序号，再敲任意键退出，确认模式位清零并回到命令行。接着输入 `note 523` 和 `note 0`，检查 C 的解析、MMIO 译码、相位步长和门控位；声音波形本身由 `audio_tb` 负责。
 
-仿真时间约 163ms，Vivado 里要把默认的 1000ns 改掉；testbench 内的超时保护是 300ms。
+仿真时间约 167ms，Vivado 里要把默认的 1000ns 改掉；testbench 内的超时保护是 300ms。
 
 ## 8. 综合后要检查的警告
 
@@ -344,7 +393,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 
 - 指令存储器 16K×32 的读写在上升沿，映射为约 16 个 `RAMB36` 的 simple dual-port。如果它被拆成 `RAMD64E`，先检查写端口是不是被改到了下降沿；下降沿写端口 Vivado 不会推断成 Block RAM。
 - 数据存储器是 64KB、16K×32，保持上升沿读、下降沿读改写。Vivado 会把它实现成 LUTRAM，约 8K 个 `RAMD64E`。不要改回 128KB，128KB 会超过 7A100T 的 LUTRAM 容量。
-- 字符显存 4K×8、字模 4K×12 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、512 个 `RAMD64E`。
+- 字符显存 4K×8、字模 4K×12、正弦表 256×8 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、32、512 个 `RAMD64E`。音频的两级包络增益是 8×8 乘法，Vivado 会用 DSP48 或少量 LUT 实现；100MHz 下组合路径约几纳秒，时序不收敛时再在采样使能后加一级寄存器。
 - 图形帧缓冲 76800 字节是 19200×32 的 simple dual-port Block RAM：写口在 `cpu_clk` 上升沿，读口在 `pclk` 上升沿。约 19 个 `RAMB36E1`，加指令存储器的 16 个共 35 个，7A100T 有 135 个。
 - 帧缓冲的写口必须写成"一个地址 + 一个数据 + 独立的 4 位逐字节使能"，即 `if (fb_we[0]) mem[a][7:0] <= d[7:0];` 这样的四条并列语句。曾经写成 `if/else` 选字节、并且清屏和 CPU 用两个不同写地址，Vivado 认不出字节写，把 32 位存储器拆成几个 8 位副本，最后落成分布式 RAM：`RAMD64E` 从 13068 涨到 39564，直接超过 19000 的上限，`RAMB36E1` 还停在 16。综合后先看这两项：正常是 `RAMB36E1` 约 35、`RAMD64E` 约 13000；如果 `RAMD64E` 仍然是三万多，说明帧缓冲又退回 LUTRAM 了。
 - 合计约 10K 个 `RAMD64E`，7A100T 提供 19000 个，余量足够。如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
@@ -365,9 +414,11 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 串口接收单独 FIFO | 并入键盘 FIFO | `getchar` 不需要区分 PS/2 和串口 |
 | 加载器用 `i/d/r/q` 命令 | `ESC L` 进入，`#I/#D/#C/@/字/#R` | 和 `main.hex` 的 `@字地址` 格式直接对齐，主机脚本简单 |
 | 串口逐格镜像 mines | mines 只画 VGA | 逐格 ANSI 定位会塞满 115200，拖慢系统 |
-| `sys_top_tb` 超时 70ms | 300ms，正常约 163ms | 每个 `putch` 多一次串口状态读和写，又加了图形演示 |
-| 全部模块写在 `sys_top.v` 一个文件 | 拆成 `sys_top/sys_bus/sys_video/sys_keyboard/sys_serial` 五个文件 | 加图形后单文件接近 3000 行，按键盘、视频、串口分组更好读 |
+| `sys_top_tb` 超时 70ms | 300ms，正常约 167ms | 每个 `putch` 多一次串口状态读和写，又加了图形和音频命令 |
+| 全部模块写在 `sys_top.v` 一个文件 | 拆成 `sys_top/sys_bus/sys_video/sys_keyboard/sys_serial/sys_audio` 六个文件 | 加图形和音频后单文件太长，按键盘、视频、串口、音频分组更好读 |
 | 图形帧缓冲待定 | 320×240×8bpp，Block RAM，硬件清屏 | 76800 字节放 LUTRAM 会挤掉数据存储器，必须用 BRAM |
+| 音频用硬件音序器 | 硬件只做双通道发声，曲谱在 C 里解码 | 音符表放软件改起来不用重新综合，串口加载几秒就能听新曲子 |
+| PWM 音频按 8O1 之外的参考代码 | 100MHz 计数 256，48kHz 采样，开漏输出 | 载波 390.6kHz 远高于音频带宽，板上低通滤波后就是模拟电压 |
 
 ## 10. 常见问题
 
@@ -381,7 +432,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 光标跑行或消失 | 光标寄存器写的是显存物理行，硬件必须减去 `top_row` 再和扫描行比较；滚屏后物理行会超出 0 到 29 |
 | 方向键、Tab 没反应 | 先看数码管上显示的按键字节：Tab 应为 `09`，方向键应为 `11` 到 `14`；如果是 `00`，说明扫描码没进 `ps2_ascii` 的扩展分支 |
 | 程序不跑 | 看 `main.dump` 的 `entry` 是否在 `0x0`，`entry` 有没有 `lui sp,0x110`；确认 `main.hex` 已加入工程 |
-| 综合或仿真报找不到 `main.hex` | `$readmemh` 用的是相对路径。行为仿真的工作目录在工程下的 `sim_1/behav/xsim`，找不到时把 `main.hex`、`main_d.hex`、`vga_font.txt` 复制到该目录，或把三个文件名参数改成绝对路径 |
+| 综合或仿真报找不到 `main.hex` | `$readmemh` 用的是相对路径。行为仿真的工作目录在工程下的 `sim_1/behav/xsim`，找不到时把 `main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex` 复制到该目录，或把四个文件名参数改成绝对路径 |
 | 综合报锁存器 | 检查译码 `case` 有没有 `default`、读数据选择有没有默认值 |
 | 串口无输出 | 端口选错；J6 的 FT2232 一般给出两个口，选 UART 那个；确认 115200 8N1、无流控、本地回显关闭；确认 bitstream 里有新串口逻辑 |
 | 串口输出乱码 | 波特率、校验位、停止位不对；本设计是 8N1，不要用 8O1；检查 USB 线和地线 |
@@ -393,4 +444,8 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 图形命令黑屏 | 先看字符层：屏幕上应该还能看到白字，`gfx off` 能回到终端说明总线译码正常；再查帧缓冲是不是被综合成 LUTRAM、`GFX_CTRL` bit0 有没有置上 |
 | 图形只有黑白两色 | 调色板没有写进去，或者 RGB444 的高低 4 位接反；用 `gfx_get_pal` 读回比对 |
 | 图形正常但文字错位 | 字符层和图形层必须延迟同样的拍数；帧缓冲是 BRAM 读，比字符层晚一拍，像素合成里两级寄存器不能少 |
+| 音频无声 | 先量 `AUD_PWM` A11：`music`/`note` 时应有 390kHz 方波，静音时是高阻；确认 `AUD_SD` D12 为 1、耳机是 TRS 三段、XDC 没改成推挽；也可以先跑板上出厂 demo 确认音频口 |
+| 音频只有噪声 | 检查 `sine256.hex` 是否加载、相位步长是否为 0、PWM 载波是否真是 100MHz 计数；默认音量 32 已经较小，需要更小时用 `vol 16` |
+| 音高不对 | `note 440` 时读 `AUD_STEP0` 应为 39370320；`note` 的频率按 $f \times 89478$ 计算，改采样率时要同步改 `sys_audio.v` 的 `SAMPLE_HZ` 和软件里的常数 |
+| `piano` 按键不响 | 先确认普通命令行能输入；钢琴只认 A W S E D F T G Y H U J K 和上下键，Q 退出。方向键换八度后屏幕会打印当前八度 |
 | 仿真过了板上不对 | 先只看数码管和 LED：心跳 LED 在闪说明时钟与定时器正常，再查显存、键盘和串口 |
