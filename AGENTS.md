@@ -32,6 +32,7 @@ Design (RTL) → add constraints (XDC pin map) → **Run Behavioral Simulation**
 1. **Write the `.v` design** — port list only, no pin info. The user then submits it to the **online judge (OJ)**; iterate until it passes. The OJ has its own testbench and port definitions — match the module name/ports the OJ expects.
 2. **Only after OJ passes**, write the **constraint (XDC) file** from `ref.xdc` (repo-root pin map, do not modify it; copy pins from there). Then the user flashes the board.
 3. **After board test passes**, write the **lab report**.
+4. **When user says commit**, commit directly using `git`. The user guarantees that git has been correctly configured.
 
 ### Board top module MUST be self-contained (single file)
 The user evaluates by **completely clearing the Vivado project, adding ONLY the assistant's `.v` file(s) + `.xdc`, then compile + flash** — nothing else. So the board top must:
@@ -108,3 +109,12 @@ Do NOT drop files loose in `labNN/` root; keep the OJ module and the board top a
 
 ## Per-lab pitfalls
 See `lab00/实验问题指导.md` for detailed gotchas per lab (latch debugging, lab02 overflow/carry in subtraction, lab03 100kHz scan rate, lab09 RAM 32-bit read-modify-write, lab10 single-cycle CPU timing/`nextpc` init, lab12 BRAM "output register" must be unchecked, etc.).
+
+## Exceptions for lab12
+
+lab12 难度较大，放宽条件如下：
+- 允许拆分多个上板文件实现
+
+## Other Requirements
+
+- 文档、代码注释永远保留最新的表述，一般情况不在文档或代码注释中描述修正相关表述。相反，在 commit message 中描述修正、更新。
