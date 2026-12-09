@@ -33,6 +33,7 @@ module gfx_tb;
     reg         gfx_wr_pix = 1'b0;
     reg  [17:0] gfx_waddr = 18'd0;
     reg  [31:0] gfx_wdata = 32'd0;
+    reg  [2:0]  gfx_wop = 3'b000;
     wire [31:0] gfx_ctrl_val, gfx_pal_val, gfx_status_val;
     wire        gfx_mode;
 
@@ -58,6 +59,7 @@ module gfx_tb;
         .gfx_wr_pix     (gfx_wr_pix),
         .gfx_waddr      (gfx_waddr),
         .gfx_wdata      (gfx_wdata),
+        .gfx_wop        (gfx_wop),
         .gfx_ctrl_val   (gfx_ctrl_val),
         .gfx_pal_val    (gfx_pal_val),
         .gfx_status_val (gfx_status_val),
@@ -95,16 +97,27 @@ module gfx_tb;
         end
     endtask
 
-    task fb_write;
+    task fb_write_op;
         input integer a;
-        input [7:0]   v;
+        input [2:0]   op;
+        input [31:0]  v;
         begin
             @(negedge clk);
             gfx_wr_pix = 1'b1;
             gfx_waddr  = a[17:0];
-            gfx_wdata  = {24'b0, v};
+            gfx_wdata  = v;
+            gfx_wop    = op;
             @(negedge clk);
             gfx_wr_pix = 1'b0;
+            gfx_wop    = 3'b000;
+        end
+    endtask
+
+    task fb_write;
+        input integer a;
+        input [7:0]   v;
+        begin
+            fb_write_op(a, 3'b000, {24'b0, v});
         end
     endtask
 
@@ -248,6 +261,22 @@ module gfx_tb;
         check_byte(2,     8'h33, "fb[2]");
         check_byte(3,     8'h44, "fb[3]");
         check_byte(76799, 8'h55, "fb[76799]");
+
+        // 32 位和 16 位写: 游戏的全屏填充用 sw, 必须一次写四个像素
+        fb_write_op(8, 3'b010, 32'h4433_2211);
+        check_byte(8,  8'h11, "word fb[8]");
+        check_byte(9,  8'h22, "word fb[9]");
+        check_byte(10, 8'h33, "word fb[10]");
+        check_byte(11, 8'h44, "word fb[11]");
+        fb_write(14, 8'h00);
+        fb_write(15, 8'h00);
+        fb_write_op(12, 3'b001, 32'h0000_6655);
+        check_byte(12, 8'h55, "half fb[12]");
+        check_byte(13, 8'h66, "half fb[13]");
+        check_byte(14, 8'h00, "half fb[14]");
+        fb_write_op(14, 3'b001, 32'h0000_8877);
+        check_byte(14, 8'h77, "half fb[14]");
+        check_byte(15, 8'h88, "half fb[15]");
 
         // ---------------- 3. 清屏引擎 ----------------
         gfx_ctrl_write(32'h0000_0002);

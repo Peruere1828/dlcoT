@@ -15,6 +15,8 @@
 //   8. 毫秒定时器递增
 //   9. Ctrl 组合键: Ctrl+A 0x81, Ctrl+C 0x83, Ctrl+L 0x8C, Ctrl+U 0x95,
 //      松开 Ctrl 后小写字母恢复正常
+//  10. 中断控制器: PEND/MASK/ACK 语义, 读 PEND 无副作用, 键盘电平位
+//  11. 鼠标寄存器: 位移符号扩展、累加、饱和、MOUSE_ACK 清零且保留按键
 // 定时器分频用参数 DIV=100 缩短仿真时间, 逻辑与上板的 100000 相同.
 
 module sys_mmio_tb;
@@ -71,6 +73,14 @@ module sys_mmio_tb;
 
     wire [31:0] ms_cnt;
 
+    // 中断控制器与鼠标
+    reg         irq_timer_tick = 1'b0;
+    reg         mouse_event = 1'b0;
+    reg  [2:0]  mouse_btn = 3'd0;
+    reg  signed [8:0] mouse_dx = 9'sd0;
+    reg  signed [8:0] mouse_dy = 9'sd0;
+    wire        irq_ext;
+
     // 外设
     wire [4:0]  top_row;
     wire [11:0] cursor;
@@ -117,6 +127,12 @@ module sys_mmio_tb;
         .kbd_push (kbd_push),
         .kbd_flush(1'b0),
         .ms_cnt   (ms_cnt),
+        .irq_timer_tick(irq_timer_tick),
+        .mouse_event   (mouse_event),
+        .mouse_btn     (mouse_btn),
+        .mouse_dx      (mouse_dx),
+        .mouse_dy      (mouse_dy),
+        .irq_ext       (irq_ext),
         .sw       (sw),
         .top_row  (top_row),
         .cursor   (cursor),
@@ -201,6 +217,26 @@ module sys_mmio_tb;
                 errors = errors + 1;
                 $display("MISMATCH %0s: got %08h, expected %08h", name, got, exp);
             end
+        end
+    endtask
+
+    // 中断与鼠标激励: 都在时钟下降沿之后给出单周期脉冲, 与总线时序一致
+    task pulse_timer;
+        begin
+            @(negedge clk); #1 irq_timer_tick = 1'b1;
+            @(negedge clk); #1 irq_timer_tick = 1'b0;
+        end
+    endtask
+
+    task mouse_pkt;
+        input [2:0]  b;
+        input signed [8:0] dxv;
+        input signed [8:0] dyv;
+        begin
+            @(negedge clk); #1;
+            mouse_btn = b; mouse_dx = dxv; mouse_dy = dyv; mouse_event = 1'b1;
+            @(negedge clk); #1;
+            mouse_event = 1'b0;
         end
     endtask
 
@@ -558,6 +594,98 @@ module sys_mmio_tb;
             errors = errors + 1;
             $display("MISMATCH timer: %0d -> %0d", ms1, ms2);
         end
+
+        // ---------------- 7. 中断控制器 ----------------
+        // 先清掉前面串口测试留下的粘滞位, 屏蔽全关
+        bus_write(32'h00D0_0008, 32'h0000_000F, 3'b010);
+        bus_write(32'h00D0_0004, 32'h0000_0000, 3'b010);
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0000, "pic pend idle");
+        check({31'b0, irq_ext}, 32'd0, "irq_ext idle");
+
+        // 定时器脉冲置粘滞位; 读 PEND 没有副作用; 屏蔽为 0 时不产生中断
+        pulse_timer;
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0001, "pic pend timer");
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0001, "pic pend read no side effect");
+        check({31'b0, irq_ext}, 32'd0, "irq_ext masked off");
+
+        bus_write(32'h00D0_0004, 32'h0000_0001, 3'b010);
+        check({31'b0, irq_ext}, 32'd1, "irq_ext timer on");
+        bus_write(32'h00D0_0008, 32'h0000_0001, 3'b010);
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0000, "pic ack timer");
+        check({31'b0, irq_ext}, 32'd0, "irq_ext after ack");
+
+        // 键盘挂起位是 FIFO 非空的电平, 出队后自动消失
+        bus_write(32'h00D0_0004, 32'h0000_0002, 3'b010);
+        ps2_send(8'h1C);                     // 'a'
+        repeat (6) @(posedge clk);
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0002, "pic pend kbd");
+        check({31'b0, irq_ext}, 32'd1, "irq_ext kbd");
+        bus_write(32'h0030_0008, 32'd0, 3'b010);
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0000, "pic pend kbd cleared by pop");
+        check({31'b0, irq_ext}, 32'd0, "irq_ext kbd cleared");
+
+        // ---------------- 8. 鼠标寄存器 ----------------
+        mouse_pkt(3'b001, 9'sd5, -9'sd3);
+        bus_read (32'h0030_0010, 3'b010, rd);
+        check(rd, 32'h0000_0005, "mouse dx");
+        bus_read (32'h0030_0014, 3'b010, rd);
+        check(rd, 32'hFFFF_FFFD, "mouse dy sign extend");
+        bus_read (32'h0030_0018, 3'b010, rd);
+        check(rd, 32'h0000_0001, "mouse btn");
+        bus_read (32'h0030_001C, 3'b010, rd);
+        check(rd, 32'h0000_0001, "mouse pending");
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0004, "pic pend mouse");
+
+        // 第二个事件在旧位移上累加
+        mouse_pkt(3'b010, 9'sd2, 9'sd4);
+        bus_read (32'h0030_0010, 3'b010, rd);
+        check(rd, 32'h0000_0007, "mouse dx accumulate");
+        bus_read (32'h0030_0014, 3'b010, rd);
+        check(rd, 32'h0000_0001, "mouse dy accumulate");
+        bus_read (32'h0030_0018, 3'b010, rd);
+        check(rd, 32'h0000_0002, "mouse btn updated");
+
+        // 大量同向位移, 累加值饱和到 16 位有符号范围
+        for (mi = 0; mi < 130; mi = mi + 1)
+            mouse_pkt(3'b101, 9'sd255, -9'sd255);
+        bus_read (32'h0030_0010, 3'b010, rd);
+        check(rd, 32'h0000_7FFF, "mouse dx saturate");
+        bus_read (32'h0030_0014, 3'b010, rd);
+        check(rd, 32'hFFFF_8000, "mouse dy saturate");
+        bus_read (32'h0030_0018, 3'b010, rd);
+        check(rd, 32'h0000_0005, "mouse btn before ack");
+
+        // 写 MOUSE_ACK 清待处理位并清零位移, 按键保持
+        bus_write(32'h0030_0020, 32'h0000_0000, 3'b010);
+        bus_read (32'h0030_0010, 3'b010, rd);
+        check(rd, 32'h0000_0000, "mouse dx after ack");
+        bus_read (32'h0030_0014, 3'b010, rd);
+        check(rd, 32'h0000_0000, "mouse dy after ack");
+        bus_read (32'h0030_0018, 3'b010, rd);
+        check(rd, 32'h0000_0005, "mouse btn kept after ack");
+        bus_read (32'h0030_001C, 3'b010, rd);
+        check(rd, 32'h0000_0000, "mouse pending cleared");
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0000, "pic pend mouse cleared");
+
+        // 串口字节置粘滞位, ACK 的 bit3 清零
+        @(negedge clk); #1;
+        uart_rx_data  = 8'h55;
+        uart_rx_valid = 1'b1;
+        @(negedge clk); #1;
+        uart_rx_valid = 1'b0;
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0008, "pic pend uart");
+        bus_write(32'h00D0_0008, 32'h0000_0008, 3'b010);
+        bus_read (32'h00D0_0000, 3'b010, rd);
+        check(rd, 32'h0000_0000, "pic ack uart");
 
         // ---------------- 结果 ----------------
         if (errors == 0)

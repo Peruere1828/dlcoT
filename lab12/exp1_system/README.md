@@ -1,6 +1,6 @@
 # exp1_system
 
-lab12 计算机系统工程：RV32I CPU + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台和硬件加载器。总体设计见 `../PLAN.md`。
+lab12 计算机系统工程：RV32IM CPU + M 模式中断 + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台、硬件加载器和串口鼠标。图形层上有一个用键盘和鼠标玩的打砖块。总体设计见 `../PLAN.md`。
 
 ## 1. 构建文件清单
 
@@ -9,7 +9,7 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | 文件 | 作用 |
 | :--- | :--- |
 | `sys_top.v` | 顶层连线与时钟复位，另含指令存储器、毫秒定时器、数码管扫描 |
-| `rv32ip.v` | RV32I 五段流水线 CPU，从 `lab10/exp1_cpu/rv32ip.v` 复制，内容相同 |
+| `rv32ip.v` | RV32IM 五段流水线 CPU，M 扩展乘除法、M 模式 CSR、同步异常和机器外部中断 |
 | `sys_bus.v` | 64KB 数据存储器、总线译码、键盘 FIFO、显存与图形写选通、外设寄存器 |
 | `sys_video.v` | 640×480 VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
 | `sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
@@ -61,15 +61,19 @@ set_property generic {
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口与图形 MMIO |
-| `gfx_tb.v` | 图形层自检，覆盖调色板、字节写、清屏引擎、2 倍放大与字符叠加 |
+| `rv32im_tb.v` | CPU 级乘除法自检，37 个结果逐项比对，含除零和 `INT_MIN / -1` |
+| `csr_tb.v` | CPU 级 CSR、ecall/ebreak、非法指令、非对齐访存和外部中断自检 |
+| `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口、图形、PIC 与鼠标寄存器 |
+| `gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
 | `audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
+| `sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
 | `sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
-| `uart_tb.v` | 串口收发与键映射自检 |
+| `uart_tb.v` | 串口收发、键映射与鼠标包解析自检 |
 | `loader_tb.v` | 加载器协议自检 |
 | `sys_uart_tb.v` | 全系统串口控制台与加载器自检 |
-| `sw/` | C 软件工程 |
+| `sw/` | C 软件工程，含 `irq.c` 中断层和 `game.c` 打砖块 |
 | `tools/serial_load.py` | 主机侧串口加载脚本，依赖 `pyserial`，`--dry-run` 不需要 |
+| `tools/serial_mouse.py` | 主机侧串口鼠标桥，`--selftest` 不需要串口设备 |
 | `tools/make_sine.py` | 生成 `sine256.hex`，改正弦表时重新运行 |
 
 ## 2. 板上操作
@@ -200,7 +204,29 @@ music: done
 
 没有耳机时可以用示波器看 A11，静音是全高阻，发声时是占空比随样本变化的 390kHz 方波。耳机用三段 TRS 插头；四段 TRRS 耳麦的麦克风环可能接触不良。`AUD_SD=1` 时音量明显偏大，第一次试听不要把耳机贴得太近。
 
-## 3. 扫雷小游戏
+### 2.4 串口鼠标
+
+板上的 USB HOST 口同一时间只能接一个 HID 设备，接鼠标就不能接键盘，所以鼠标走 J6 的串口。主机运行 `tools/serial_mouse.py`，它从 Linux 的 `/dev/input/mice` 读相对位移，按 115200 8N1 发六字节包：
+
+| 字节 | 含义 |
+| :--- | :--- |
+| `1B 5B 4D` | 包头，等同 `ESC [ M` |
+| `btn` | bit0 左键，bit1 右键，bit2 中键 |
+| `dx` | 水平位移，8 位补码 |
+| `dy` | 垂直位移，8 位补码，向下为正 |
+
+硬件里的 `uart_mouse` 只吞掉包头之后的三个字节，所以鼠标包不会进键盘 FIFO；普通的 `ESC [ A` 方向键序列不受影响。软件通过 `0x0030_0010` 到 `0x0030_0020` 读累计位移和按键，读 `MOUSE_ACK` 清待处理位。中断控制器把鼠标事件作为一路中断送给 CPU，`mouse` 命令可以打印最近一次事件。
+
+```bash
+pip install pyserial
+python3 tools/serial_mouse.py --port /dev/ttyUSB1
+```
+
+`--scale` 调灵敏度，`--invert-y` 反转垂直方向，`--dry-run` 只打印包不发串口。没有鼠标设备时用 `python3 tools/serial_mouse.py --selftest` 检查编码和限幅。鼠标包和终端输入共用一条串口，打游戏时不要在终端里同时敲命令；退出游戏后串口恢复正常。
+
+## 3. 小游戏
+
+### 3.1 扫雷
 
 `mines` 会清屏进入一个 9×9、10 颗雷的字符版扫雷。棋盘用 `#` 表示未翻开，`1`–`8` 是周围雷数，空格是周围没有雷的格子，`F` 是插旗，`*` 是踩到的雷。棋盘只画 VGA，串口只显示状态行；玩扫雷请用 VGA 和 PS/2 键盘，或者看 VGA 画面、用串口敲键。
 
@@ -215,6 +241,20 @@ music: done
 规则和 `Simon Tatham's Portable Puzzle Collection` 的 mines 一致：第一次翻开的位置和它周围 8 格保证没有雷，选雷时先把可用格列成表，每次随机取一个再和表尾交换。随机数用线性同余，种子写进 `mines <种子>`，`sw/mines_ref.py` 是同一算法的 Python 参考模型，用来算 testbench 的期望棋盘。
 
 游戏每画完一帧就把帧号写到数码管寄存器 `0x0060_0004`，上板时数码管会跟着跳，testbench 也靠它判断一帧是否画完。
+
+### 3.2 打砖块
+
+`breakout` 进入 320×240 图形打砖块。挡板在最下面，球从挡板出发，打掉 10×5 块砖，三条命，全部打完显示 `YOU WIN`，掉球三次显示 `GAME OVER`。
+
+| 输入 | 作用 |
+| :--- | :--- |
+| 鼠标左右移动 | 移动挡板，水平位移一比一映射 |
+| 左方向键 / 右方向键 | 每次移动 6 像素，没有鼠标时也能玩 |
+| 空格 / 鼠标左键 | 发球 |
+| `P` | 暂停 / 继续 |
+| `Q`、`Esc`、Ctrl+C | 退出，回到命令行 |
+
+游戏每 16ms 更新一帧，用定时器中断的毫秒计数对帧。画面每帧整屏重画，填充函数用 32 位 `sw` 一次写四个像素，一帧约几毫秒。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界，最后打印 `GAME TEST PASSED`，适合放进仿真。
 
 ## 4. 图形模式
 
@@ -251,6 +291,11 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | `0x0030_0000` | 4 B | 键盘数据，低 8 位 ASCII | 读，不出队 |
 | `0x0030_0004` | 4 B | 键盘状态：bit0 有数据，bit1 溢出 | 读 |
 | `0x0030_0008` | 4 B | 键盘弹出 | 写任意值 |
+| `0x0030_0010` | 4 B | 鼠标累计水平位移，有符号 16 位，饱和 | 读 |
+| `0x0030_0014` | 4 B | 鼠标累计垂直位移，向下为正 | 读 |
+| `0x0030_0018` | 4 B | 鼠标按键：bit0 左，bit1 右，bit2 中 | 读 |
+| `0x0030_001C` | 4 B | 鼠标状态：bit0 有待处理事件 | 读 |
+| `0x0030_0020` | 4 B | 鼠标应答，写任意值清事件和位移，按键保持 | 写 |
 | `0x0040_0000` | 4 B | 毫秒定时器 | 读 |
 | `0x0050_0000` | 4 B | `SW[15:0]` | 读 |
 | `0x0060_0000` | 4 B | `LED[14:0]` | 写 |
@@ -265,9 +310,16 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | `0x00A0_0000` | 4 B | 图形控制：bit0 图形模式，bit1 清屏自清除，bit[15:8] 调色板地址 | 读/写 |
 | `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读/写 |
 | `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
-| `0x00B0_0000` | 76800 B | 图形帧缓冲 320×240，每像素一字节，地址 `y*320+x` | 按字节写 |
+| `0x00B0_0000` | 76800 B | 图形帧缓冲 320×240，每像素一字节，地址 `y*320+x` | `sb/sh/sw` 写 |
+| `0x00D0_0000` | 4 B | 中断挂起：bit0 定时器，bit1 键盘，bit2 鼠标，bit3 串口 | 读，无副作用 |
+| `0x00D0_0004` | 4 B | 中断屏蔽，位定义同上，复位为 0 | 读/写 |
+| `0x00D0_0008` | 4 B | 中断应答，写 1 清定时器和串口的粘滞位 | 写 |
 
 `0x0020_0000` 与 `0x0021_0000` 的高 12 位相同，所以显存按 `addr[31:16]` 译码，寄存器按整字地址精确比较。
+
+图形帧缓冲的写口按 `dmemop` 支持 `sb`、`sh`、`sw`。游戏的全屏填充用 `sw` 一次写四个像素；写口仍然是“一个地址 + 一个数据 + 4 位字节使能”的写法，Vivado 才能推断成 Block RAM。
+
+中断控制器只有三个寄存器：PEND、MASK、ACK。定时器和串口的挂起位是粘滞的，键盘和鼠标是电平，键盘弹出 FIFO、鼠标写 `MOUSE_ACK` 后自然撤销。`irq_ext = |(PEND & MASK)`，软件在陷阱处理程序里读 PEND 分派。
 
 读数据寄存器不会出队，必须再写一次 `0x0030_0008` 才弹出队首。这样处理是因为 CPU 没有独立的 load 使能，`dmemaddr` 在一次访存中会保持多个时钟周期，读副作用会导致一次按键被消费多次。串口收到的字节在硬件里直接并入同一个键盘 FIFO，所以软件仍然只读 `0x0030_0000` 到 `0x0030_0008`，不需要区分 PS/2 和串口；`0x0070_0000` 的读只用于调试，没有副作用。串口发送 FIFO 有 4096 字节，键盘 FIFO 有 64 项。
 
@@ -297,7 +349,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 - `main.hex` 只有一个 `@00000000`；
 - `main_d.hex` 从 `@00000000` 开始，数据段较多时会出现第二个 `@` 段地址，加载器按出现顺序处理。
 
-当前 `main.hex` 约 7300 字，`main_d.hex` 补齐到 16384 字；加入音频曲谱和字符串后数据段约 700 字，串口加载脚本只发送到最后一个非零字。可以用 dry-run 检查：
+当前 `main.hex` 约 6260 字，`main_d.hex` 补齐到 16384 字；串口加载脚本只发送到最后一个非零字，当前约 1065 字。可以用 dry-run 检查：
 
 ```bash
 python3 tools/serial_load.py --dry-run main.hex main_d.hex
@@ -307,22 +359,42 @@ python3 tools/serial_load.py --dry-run main.hex main_d.hex
 
 | 参数 | 原因 |
 | :--- | :--- |
-| `-march=rv32i -mabi=ilp32` | 交叉 GCC 默认生成 RV64 |
+| `-march=rv32im -mabi=ilp32` | 交叉 GCC 默认生成 RV64；CPU 有硬件乘除法 |
+| `-O2` | 打砖块和跑分需要速度；`make OPT=-O0` 可以退回小体积 |
 | `-Wl,--build-id=none` | 否则 `.note.gnu.build-id` 落在地址 0，把 `entry` 挤到 `0x24` |
 | `-fno-stack-protector` | Ubuntu 默认开 SSP，会引入 `__stack_chk_fail` |
 | `-mno-relax` | 关闭链接松弛，反汇编与源程序对得上 |
 | `-nostdlib -nolibc -nostartfiles` | 没有 C 库，`strcmp`、`puts` 自己实现 |
 
+默认编 RV32IM，不链接 `mul.c`。要对比没有硬件乘除法的版本：
+
+```bash
+make clean
+make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
+```
+
+`RV32I=1` 把 `ARCH` 换成 `rv32i` 并把 `mul.c` 编进来，提供 `__mulsi3`、`__divsi3` 等。切换指令集前必须 `make clean`，否则会复用旧参数的 `.o`。
+
 ## 7. 仿真
 
-七个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
+十个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
 
 ```bash
 RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v"
 ```
 
 ```bash
-# 串口收发与键映射
+# CPU 乘除法
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s rv32im_tb -o /tmp/rv32im.out rv32ip.v rv32im_tb.v && vvp /tmp/rv32im.out"
+
+# CPU CSR、异常与中断
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s csr_tb -o /tmp/csr.out rv32ip.v csr_tb.v && vvp /tmp/csr.out"
+
+# 串口收发、键映射与鼠标包
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out $RTL uart_tb.v && vvp /tmp/uart.out"
@@ -352,25 +424,34 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL sys_uart_tb.v && vvp /tmp/sys_uart.out"
 
-# 全系统, 约 167ms 仿真时间, 超时保护 300ms
+# 全系统中断、鼠标与打砖块, 约 127ms 仿真时间, 超时保护 250ms
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s sys_game_tb -o /tmp/game.out $RTL sys_game_tb.v && vvp /tmp/game.out"
+
+# 全系统, 约 70ms 仿真时间, 超时保护 300ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && vvp /tmp/sim.out"
 ```
 
-`sys_mmio_tb` 覆盖显存字节读写、起始行、光标、数据存储器 `sw/lw/sb/lbu/sh`、栈顶地址、LED 与开关、PS/2 收字符、FIFO 读出队语义、回车与断码、Tab 与 `E0` 扩展键的字节映射、Ctrl 组合键的 `0x80|序号` 编码、扩展键断码不出队、定时器递增，以及串口 MMIO 的发送脉冲、接收字节、粘滞状态位、控制寄存器自清除位。
+`rv32im_tb` 用一段汇编程序把 37 个乘除法结果写进数据存储器，逐项比对：有符号和无符号乘、`mulh/mulhsu/mulhu`、负数除法、`INT_MIN / -1`、除零的商和余数。`csr_tb` 检查 CSR 读写和读写冒险、ecall/ebreak 的 `mepc/mcause/mstatus`、非法指令、非对齐 load/store，以及 `irq_ext` 拉高后中断入口的 `mepc` 和 `mstatus.MIE/MPIE`。
 
-`uart_tb` 覆盖 115200 的位宽、起始位/数据/停止位、发送 FIFO 满和 flush、接收帧错误与背靠背字节、串口按键到方向键/Home/End/Delete/Ctrl 组合键的映射。`loader_tb` 覆盖 `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖和清零写次数。`sys_uart_tb` 先在串口上等 `RV32I System`，发 `hello\r` 并检查 `Hello World!`，再用 `ESC L` 装入一段小程序，检查 imem、dmem、`cpu_hold` 和 PC；它同时覆盖 UART 输入并入键盘 FIFO、C 的 `putch` 镜像和加载器全流程。
+`sys_mmio_tb` 覆盖显存字节读写、起始行、光标、数据存储器 `sw/lw/sb/lbu/sh`、栈顶地址、LED 与开关、PS/2 收字符、FIFO 读出队语义、回车与断码、Tab 与 `E0` 扩展键的字节映射、Ctrl 组合键的 `0x80|序号` 编码、扩展键断码不出队、定时器递增、串口 MMIO，以及 PIC 的 PEND/MASK/ACK、鼠标位移累加饱和和 `MOUSE_ACK` 清零。
 
-`gfx_tb` 只例化 `sys_video`，依次检查调色板写入与读回、帧缓冲字节写不覆盖相邻字节、清屏引擎 19200 个周期后落 busy、图形模式位置位与复位；最后等 VGA 扫到第 0、1 行，逐像素比对颜色：2 倍放大后的两个色块、帧缓冲为 0 处为黑、字符 `A` 的字模像素为白。这一项要 1.2ms 仿真时间，是 640×480 时序决定的。
+`uart_tb` 覆盖 115200 的位宽、起始位/数据/停止位、发送 FIFO 满和 flush、接收帧错误与背靠背字节、串口按键到方向键/Home/End/Delete/Ctrl 组合键的映射，以及六字节鼠标包：鼠标事件产生、按键和位移正确、payload 不进键盘 FIFO，`ESC [ A` 仍然映射成上方向键。`loader_tb` 覆盖 `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖和清零写次数。`sys_uart_tb` 先在串口上等 `RV32I System`，发 `hello\r` 并检查 `Hello World!`，再用 `ESC L` 装入一段小程序，检查 imem、dmem、`cpu_hold` 和 PC；它同时覆盖 UART 输入并入键盘 FIFO、C 的 `putch` 镜像和加载器全流程。
+
+`gfx_tb` 只例化 `sys_video`，依次检查调色板写入与读回、帧缓冲字节写不覆盖相邻字节、`sw/sh` 一次写四个/两个像素、清屏引擎 19200 个周期后落 busy、图形模式位置位与复位；最后等 VGA 扫到第 0、1 行，逐像素比对颜色：2 倍放大后的两个色块、帧缓冲为 0 处为黑、字符 `A` 的字模像素为白。这一项要 1.2ms 仿真时间，是 640×480 时序决定的。
 
 `audio_tb` 只例化 `sys_audio`。复位和关闭时检查 `AUD_PWM` 全高阻、`AUD_SD` 恒为 1；释放复位后数 2ms 内的采样使能，理论 96 个；写入 A4 的相位步长后等包络到满量程，用相位累加器最高位的翻转测 10 个周期，核对 440Hz；关闭门控后再等 6ms，包络必须回到 0；然后打开通道 1，检查两路包络都能到 255，再测 PWM 载波周期 2560ns、中点占空比 128/256。仿真时间约 45ms，比全系统短，调音频时优先跑这一项。
+
+`sys_game_tb` 用真实 C 程序启动系统，先发一个 `1B 5B 4D 01 05 FB` 鼠标包并检查 `mouse: dx=5 dy=-5 btn=1`，再跑 `breakout test` 检查 `GAME TEST PASSED`，用 `irq 3` 检查 1ms 定时器中断至少走了 3 拍。最后真正进入 `breakout`：检查图形模式、挡板初始位置 140，右方向键把挡板移到 146，串口鼠标 `dx=+40` 再移到 186，空格发球后球离开挡板向上运动，按 `Q` 退出后图形模式关闭、终端恢复。
 
 `sys_top_tb` 分三个阶段。第一阶段装入真实的 C 程序，依次输入 `hello`、`fib 10`、`xyz`、按住 Shift 的 `Hello`、退格、`time`、`fib 46`、`fib 47`，连续输入 75 个字符验证行尾换行并在第二行行内改一个字符，再用左右方向键在行内插入、用 Tab 补全、用上下方向键翻历史、用 Home 和 Delete 改行，最后敲回车触发滚屏。第二阶段复位后测 `echo`、`sw`、`led`、`history`、`history clear`、`clear` 命令和 Ctrl+A/E/L/C/U 五个组合键，其中 Ctrl+C 另用一条跨两行的输入行验证，`^C` 必须打在第 2 行行尾；再测 `calc` 的四则运算、括号与除零、`mem` 读寄存器、`time` 的时:分:秒格式。命令之间逐字符比对显存内容；光标另外检查两项：读回光标的物理行并换算成屏幕行，以及等 VGA 扫描到光标格时 `cursor_here` 必须为 1。第三阶段用 `mi` + Tab 补成 `mines`，以固定种子 7 进入游戏，逐格比对棋盘：开局全隐藏、翻开左上角后的洪泛区域、插旗与取消、踩雷提示、`R` 重开、`Q` 退出回到命令行。
 
 最后一段输入 `gfx test`，用真实 C 程序写图形寄存器，检查硬件进入图形模式、帧缓冲里出现 8 条彩条的调色板序号，再敲任意键退出，确认模式位清零并回到命令行。接着输入 `note 523` 和 `note 0`，检查 C 的解析、MMIO 译码、相位步长和门控位；声音波形本身由 `audio_tb` 负责。
 
-仿真时间约 167ms，Vivado 里要把默认的 1000ns 改掉；testbench 内的超时保护是 300ms。
+`sys_top_tb` 仿真时间约 70ms，`sys_game_tb` 约 127ms；Vivado 里要把默认的 1000ns 改掉，testbench 内的超时保护分别是 300ms 和 250ms。
 
 ## 8. 综合后要检查的警告
 
@@ -395,7 +476,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 - 数据存储器是 64KB、16K×32，保持上升沿读、下降沿读改写。Vivado 会把它实现成 LUTRAM，约 8K 个 `RAMD64E`。不要改回 128KB，128KB 会超过 7A100T 的 LUTRAM 容量。
 - 字符显存 4K×8、字模 4K×12、正弦表 256×8 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、32、512 个 `RAMD64E`。音频的两级包络增益是 8×8 乘法，Vivado 会用 DSP48 或少量 LUT 实现；100MHz 下组合路径约几纳秒，时序不收敛时再在采样使能后加一级寄存器。
 - 图形帧缓冲 76800 字节是 19200×32 的 simple dual-port Block RAM：写口在 `cpu_clk` 上升沿，读口在 `pclk` 上升沿。约 19 个 `RAMB36E1`，加指令存储器的 16 个共 35 个，7A100T 有 135 个。
-- 帧缓冲的写口必须写成"一个地址 + 一个数据 + 独立的 4 位逐字节使能"，即 `if (fb_we[0]) mem[a][7:0] <= d[7:0];` 这样的四条并列语句。曾经写成 `if/else` 选字节、并且清屏和 CPU 用两个不同写地址，Vivado 认不出字节写，把 32 位存储器拆成几个 8 位副本，最后落成分布式 RAM：`RAMD64E` 从 13068 涨到 39564，直接超过 19000 的上限，`RAMB36E1` 还停在 16。综合后先看这两项：正常是 `RAMB36E1` 约 35、`RAMD64E` 约 13000；如果 `RAMD64E` 仍然是三万多，说明帧缓冲又退回 LUTRAM 了。
+- 帧缓冲的写口按 `dmemop` 支持 `sb/sh/sw`，字节使能由访存宽度和 `waddr[1:0]` 共同决定，仍然必须写成"一个地址 + 一个数据 + 独立的 4 位逐字节使能"，即 `if (fb_we[0]) mem[a][7:0] <= d[7:0];` 这样的四条并列语句。曾经写成 `if/else` 选字节、并且清屏和 CPU 用两个不同写地址，Vivado 认不出字节写，把 32 位存储器拆成几个 8 位副本，最后落成分布式 RAM：`RAMD64E` 从 13068 涨到 39564，直接超过 19000 的上限，`RAMB36E1` 还停在 16。综合后先看这两项：正常是 `RAMB36E1` 约 35、`RAMD64E` 约 13000；如果 `RAMD64E` 仍然是三万多，说明帧缓冲又退回 LUTRAM 了。
 - 合计约 10K 个 `RAMD64E`，7A100T 提供 19000 个，余量足够。如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
 
 ## 9. 与 `../PLAN.md` 的差异
@@ -403,6 +484,10 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | PLAN 中的写法 | 实际实现 | 原因 |
 | :--- | :--- | :--- |
 | 全系统 testbench 用单独的 `test.hex` | 直接用 `main.hex` 跑真实 C 程序 | 少一份要维护的测试程序，覆盖范围更完整 |
+| CPU 先保持 RV32I | 已升级到 RV32IM，软件默认 `-march=rv32im -O2` | 打砖块需要乘法，跑分需要硬件除法 |
+| 中断用 CPU 内部三路 mie/mip | 外接一个三寄存器 PIC，CPU 只有一条 `irq_ext` | 分派逻辑放软件更灵活，CPU 只实现标准的 MEIP |
+| 鼠标考虑 PS/2 | 走 J6 串口，主机脚本发六字节包 | J5 的 USB HOST 同时只能接一个 HID 设备 |
+| 游戏只做字符版 | 图形版打砖块，键鼠都能玩 | 图形层已经可用，鼠标在图形下才有意义 |
 | 25MHz/50MHz 可调 | 固定 25MHz | VGA 640×480@60Hz 需要 25MHz 像素时钟，CPU 用同一个分频，改主频要同时改分频参数和 XDC |
 | 第一版不做光标 | 做了硬件光标 | 只加一个写寄存器和一次行号换算，终端更好用 |
 | 键盘 16 项 FIFO | 64 项 | 串口一次粘贴的字符较多，留余量 |
@@ -414,7 +499,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 串口接收单独 FIFO | 并入键盘 FIFO | `getchar` 不需要区分 PS/2 和串口 |
 | 加载器用 `i/d/r/q` 命令 | `ESC L` 进入，`#I/#D/#C/@/字/#R` | 和 `main.hex` 的 `@字地址` 格式直接对齐，主机脚本简单 |
 | 串口逐格镜像 mines | mines 只画 VGA | 逐格 ANSI 定位会塞满 115200，拖慢系统 |
-| `sys_top_tb` 超时 70ms | 300ms，正常约 167ms | 每个 `putch` 多一次串口状态读和写，又加了图形和音频命令 |
+| `sys_top_tb` 超时 70ms | 300ms，正常约 70ms | `-O2` 后软件快了很多，图形和音频命令仍在同一套用例里 |
 | 全部模块写在 `sys_top.v` 一个文件 | 拆成 `sys_top/sys_bus/sys_video/sys_keyboard/sys_serial/sys_audio` 六个文件 | 加图形和音频后单文件太长，按键盘、视频、串口、音频分组更好读 |
 | 图形帧缓冲待定 | 320×240×8bpp，Block RAM，硬件清屏 | 76800 字节放 LUTRAM 会挤掉数据存储器，必须用 BRAM |
 | 音频用硬件音序器 | 硬件只做双通道发声，曲谱在 C 里解码 | 音符表放软件改起来不用重新综合，串口加载几秒就能听新曲子 |
@@ -448,4 +533,9 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 音频只有噪声 | 检查 `sine256.hex` 是否加载、相位步长是否为 0、PWM 载波是否真是 100MHz 计数；默认音量 32 已经较小，需要更小时用 `vol 16` |
 | 音高不对 | `note 440` 时读 `AUD_STEP0` 应为 39370320；`note` 的频率按 $f \times 89478$ 计算，改采样率时要同步改 `sys_audio.v` 的 `SAMPLE_HZ` 和软件里的常数 |
 | `piano` 按键不响 | 先确认普通命令行能输入；钢琴只认 A W S E D F T G Y H U J K 和上下键，Q 退出。方向键换八度后屏幕会打印当前八度 |
+| 定时器中断不走 | 先读 `mstatus.MIE` 和 `mie.MEIE`，再看 PIC MASK 是否为 7、PEND bit0 是否在跳；`irq` 命令会同时打印中断次数和同步异常次数 |
+| 中断一来就死机 | 检查陷阱入口是否保存了全部寄存器、`mepc` 对中断不加 4、对 ecall 加 4；同步异常次数不为 0 说明程序里有非法指令或非对齐访问 |
+| 串口鼠标没反应 | 先跑 `serial_mouse.py --selftest`；确认包是 `1B 5B 4D btn dx dy`、串口是 115200 8N1、`mouse` 命令能看到事件；鼠标包不会进命令行，别把 payload 当成按键 |
+| 打砖块卡顿 | 确认软件是 `-O2` 且 `-march=rv32im`；帧缓冲填充用 `sw`，如果退回逐字节写会慢四倍；帧率由 1ms 定时器中断驱动，先看 `irq` 是否在走 |
+| 图形帧缓冲写不进去 | 检查 `gfx_wop` 是否接对；`sw` 需要 4 位字节使能全开，`sh` 按 `waddr[1]` 选高低半字 |
 | 仿真过了板上不对 | 先只看数码管和 LED：心跳 LED 在闪说明时钟与定时器正常，再查显存、键盘和串口 |

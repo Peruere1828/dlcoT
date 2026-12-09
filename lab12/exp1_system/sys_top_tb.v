@@ -579,8 +579,8 @@ module sys_top_tb;
         wait_prompt(28);
 
         expect_row(25, 6, "> help");
-        expect_row(26, 70, "cmds: hello time fib calc mem echo led sw mines gfx history clear help");
-        expect_row(27, 64, "audio: beep note piano music vol; keys: Left/Right, Up/Down, Tab");
+        expect_row(26, 66, "cmds: hello time fib irq mouse bench breakout calc mem echo led sw");
+        expect_row(27, 62, "mines gfx history clear help; audio: beep note piano music vol");
         expect_row(28, 2, "> ");
 
         // ---------------- 上下方向键调历史 ----------------

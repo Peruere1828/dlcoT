@@ -9,6 +9,8 @@
 //   4. 接收: 正常字节, 停止位错误, 两个字节背靠背
 //   5. 键映射: 回车/退格/可打印字符, ESC [ A/B/C/D/H/F, ESC [ 3~,
 //      ESC O A, Ctrl+A/C/E/L/U
+//   6. 串口鼠标: 六字节包不产生键盘字符, mouse_event/btn/dx/dy 正确,
+//      ESC [ A 仍然映射成 Up, ESC 后面跟普通字符不会卡住键映射
 //
 // iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out sys_top.v uart_tb.v
 // vvp /tmp/uart.out
@@ -176,6 +178,93 @@ module uart_tb;
         end
     endtask
 
+    // --------------------------------------------------------------
+    // 整条串口链路: uart_rx -> uart_mouse / uart_keymap
+    // 直接按 115200 的位宽在线路上打字节, 检查鼠标包和键盘的相互影响.
+    // --------------------------------------------------------------
+    reg        ser_rst  = 1'b1;
+    reg        ser_rx   = 1'b1;
+    reg        ser_key_en = 1'b1;
+    wire       ser_tx;
+    wire       ser_tx_full;
+    wire [7:0] ser_rx_data;
+    wire       ser_rx_valid;
+    wire       ser_rx_fe;
+    wire       ser_key_push;
+    wire [7:0] ser_key_ch;
+    wire       ser_mouse_evt;
+    wire [2:0] ser_mouse_btn;
+    wire signed [8:0] ser_mouse_dx;
+    wire signed [8:0] ser_mouse_dy;
+    wire       ser_cpu_hold;
+    wire       ser_kbd_flush;
+    wire       ser_ld_we_imem, ser_ld_we_dmem;
+    wire [14:0] ser_ld_addr;
+    wire [31:0] ser_ld_data;
+
+    sys_serial u_serial (
+        .clk            (clk),
+        .reset          (ser_rst),
+        .rx_pin         (ser_rx),
+        .tx_pin         (ser_tx),
+        .tx_push_sw     (1'b0),
+        .tx_data_sw     (8'd0),
+        .tx_flush_sw    (1'b0),
+        .tx_full        (ser_tx_full),
+        .rx_data        (ser_rx_data),
+        .rx_valid       (ser_rx_valid),
+        .rx_frame_error (ser_rx_fe),
+        .key_enable     (ser_key_en),
+        .key_push       (ser_key_push),
+        .key_ch         (ser_key_ch),
+        .mouse_event    (ser_mouse_evt),
+        .mouse_btn      (ser_mouse_btn),
+        .mouse_dx       (ser_mouse_dx),
+        .mouse_dy       (ser_mouse_dy),
+        .cpu_hold       (ser_cpu_hold),
+        .kbd_flush      (ser_kbd_flush),
+        .ld_we_imem     (ser_ld_we_imem),
+        .ld_we_dmem     (ser_ld_we_dmem),
+        .ld_addr        (ser_ld_addr),
+        .ld_data        (ser_ld_data)
+    );
+
+    // 记录串口链路上的按键和鼠标事件
+    reg        ser_key_got = 1'b0;
+    reg [7:0]  ser_key_last = 8'd0;
+    reg        ser_evt_got = 1'b0;
+    reg [2:0]  ser_evt_btn = 3'd0;
+    reg signed [8:0] ser_evt_dx = 9'sd0;
+    reg signed [8:0] ser_evt_dy = 9'sd0;
+
+    always @(negedge clk) begin
+        if (ser_key_push) begin
+            ser_key_got  <= 1'b1;
+            ser_key_last <= ser_key_ch;
+        end
+        if (ser_mouse_evt) begin
+            ser_evt_got <= 1'b1;
+            ser_evt_btn <= ser_mouse_btn;
+            ser_evt_dx  <= ser_mouse_dx;
+            ser_evt_dy  <= ser_mouse_dy;
+        end
+    end
+
+    task ser_byte;
+        input [7:0] b;
+        integer i;
+        begin
+            ser_rx = 1'b0;              // 起始位
+            #(BIT_NS);
+            for (i = 0; i < 8; i = i + 1) begin
+                ser_rx = b[i];
+                #(BIT_NS);
+            end
+            ser_rx = 1'b1;              // 停止位
+            #(BIT_NS);
+        end
+    endtask
+
     // 送一个字节并检查映射结果; exp_push=0 表示不应产生字符
     task km_expect;
         input [7:0]  b;
@@ -218,6 +307,7 @@ module uart_tb;
 
         repeat (10) @(posedge clk);
         rst = 1'b0;
+        ser_rst = 1'b0;
         repeat (5) @(posedge clk);
 
         // ---------------- 1. 起始位长度 ----------------
@@ -353,6 +443,87 @@ module uart_tb;
             $display("MISMATCH key unknown ESC: unexpected push %02h", km_last);
         end
         km_expect(8'h42, 1'b1, 8'h42, "key printable after ESC");
+
+        // ---------------- 6. 串口鼠标 ----------------
+        // 六字节包 1B 5B 4D 01 FB 05: 左键, dx=-5, dy=+5
+        ser_evt_got = 1'b0;
+        ser_key_got = 1'b0;
+        ser_byte(8'h1B); ser_byte(8'h5B); ser_byte(8'h4D);
+        ser_byte(8'h01); ser_byte(8'hFB); ser_byte(8'h05);
+        repeat (4) @(posedge clk);
+        if (ser_evt_got !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet: no mouse_event");
+        end else if ((ser_evt_btn !== 3'b001) || (ser_evt_dx !== -9'sd5) ||
+                     (ser_evt_dy !== 9'sd5)) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet: btn=%b dx=%0d dy=%0d, expected 1 -5 5",
+                     ser_evt_btn, ser_evt_dx, ser_evt_dy);
+        end
+        if (ser_key_got !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet: pushed keyboard byte %02h", ser_key_last);
+        end
+
+        // 第二个包: 右键, dx=+3, dy=-2, 同样不能产生键盘字符
+        ser_evt_got = 1'b0;
+        ser_key_got = 1'b0;
+        ser_byte(8'h1B); ser_byte(8'h5B); ser_byte(8'h4D);
+        ser_byte(8'h02); ser_byte(8'h03); ser_byte(8'hFE);
+        repeat (4) @(posedge clk);
+        if (ser_evt_got !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet 2: no mouse_event");
+        end else if ((ser_evt_btn !== 3'b010) || (ser_evt_dx !== 9'sd3) ||
+                     (ser_evt_dy !== -9'sd2)) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet 2: btn=%b dx=%0d dy=%0d, expected 2 3 -2",
+                     ser_evt_btn, ser_evt_dx, ser_evt_dy);
+        end
+        if (ser_key_got !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse packet 2: pushed keyboard byte %02h", ser_key_last);
+        end
+
+        // 鼠标包之后 ESC [ A 还是 Up
+        ser_key_got = 1'b0;
+        ser_byte(8'h1B); ser_byte(8'h5B); ser_byte(8'h41);
+        repeat (4) @(posedge clk);
+        if ((ser_key_got !== 1'b1) || (ser_key_last !== 8'h11)) begin
+            errors = errors + 1;
+            $display("MISMATCH serial CSI A: push=%0b got %02h, expected 11",
+                     ser_key_got, ser_key_last);
+        end
+
+        // 键映射关闭时鼠标仍然工作
+        ser_key_en = 1'b0;
+        ser_evt_got = 1'b0;
+        ser_byte(8'h1B); ser_byte(8'h5B); ser_byte(8'h4D);
+        ser_byte(8'h04); ser_byte(8'h07); ser_byte(8'hF9);
+        repeat (4) @(posedge clk);
+        if (ser_evt_got !== 1'b1) begin
+            errors = errors + 1;
+            $display("MISMATCH mouse with key_enable=0: no mouse_event");
+        end
+        ser_key_en = 1'b1;
+
+        // ESC 后面跟普通字符: 这个字节被当作未知转义序列丢掉,
+        // 但状态机必须回到正常, 下一个普通字符照常映射.
+        ser_key_got = 1'b0;
+        ser_byte(8'h1B); ser_byte(8'h51);
+        repeat (4) @(posedge clk);
+        if (ser_key_got !== 1'b0) begin
+            errors = errors + 1;
+            $display("MISMATCH serial ESC Q: unexpected push %02h", ser_key_last);
+        end
+        ser_key_got = 1'b0;
+        ser_byte(8'h51);
+        repeat (4) @(posedge clk);
+        if ((ser_key_got !== 1'b1) || (ser_key_last !== 8'h51)) begin
+            errors = errors + 1;
+            $display("MISMATCH serial after ESC: push=%0b got %02h, expected 51",
+                     ser_key_got, ser_key_last);
+        end
 
         // ---------------- 结果 ----------------
         if (errors == 0)

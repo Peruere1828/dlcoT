@@ -1,6 +1,7 @@
 /* mul.c : 软件乘除法
- * 本 CPU 只有 RV32I, 没有 mul/div 指令. GCC 把 * / % 降级成对这些函数的调用,
- * 必须一起编译链接, 否则链接报 undefined reference.
+ * 只有 RV32I 版本需要这个文件: 那时 CPU 没有 mul/div 指令, GCC 把 * / %
+ * 降级成对这些函数的调用. 默认的 RV32IM 构建在 Makefile 里用 filter-out
+ * 把它排除, 完全不用编译.
  */
 
 unsigned int __mulsi3(unsigned int a, unsigned int b)

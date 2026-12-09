@@ -212,19 +212,33 @@ void put_dec(int v)
         putch(buf[--i]);
 }
 
-/* 轮询键盘, 有数据则读数据寄存器并写弹出寄存器, 无数据返回 -1 */
+/* 取一个键盘字节: 先取中断搬进软件环形缓冲的字节, 缓冲空时才查硬件 FIFO.
+ * 查硬件这一段关中断, 否则中断里也会出队, 一次按键可能被读两次或读乱序.
+ * 没有数据返回 -1.
+ */
 int getchar(void)
 {
     u32 status;
-    char c;
+    u32 m;
+    int c;
+
+    c = irq_ring_pop();
+    if (c >= 0)
+        return c;
+
+    m = irq_lock();
 
     status = REG32(KBD_STATUS);
-    if ((status & KBD_VALID) == 0u)
+    if ((status & KBD_VALID) == 0u) {
+        irq_unlock(m);
         return -1;
+    }
 
-    c = (char)(REG32(KBD_DATA) & 0xffu);
+    c = (int)(REG32(KBD_DATA) & 0xffu);
     REG32(KBD_POP) = 0;
-    return (int)(unsigned char)c;
+
+    irq_unlock(m);
+    return c;
 }
 
 u32 millis(void)

@@ -9,7 +9,7 @@ SECTIONS
 {
     . = 0x00000000;
     .text : {
-        *(entry)
+        *(.text.entry)
         main.o (.text)
         *(.text*)
         *(text_end)

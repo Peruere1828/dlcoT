@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""serial_mouse.py : 把主机鼠标的移动转成串口鼠标报文, 送给 FPGA 上的系统
+
+FPGA 的串口鼠标协议固定 6 字节:
+
+    0x1B 0x5B 0x4D btn dx dy
+
+btn 是位图, bit0 左键, bit1 右键, bit2 中键; dx、dy 是 8 位补码增量,
+dy 为正表示向下. 硬件解析这 6 个字节后就从键盘 FIFO 的输入流里把它们吃掉,
+所以鼠标报文不会出现在命令行里.
+
+事件来源默认是 Linux 的 /dev/input/mice, 每次 3 字节: 按键、dx、dy,
+dy 按 Linux 的约定正数表示向上, 脚本默认把它翻成屏幕的向下为正, 需要
+原始方向时加 --invert-y. 连续的小幅移动会先累加成一个报文再发, 减少
+串口负载; 按键状态变化时立即补发一个报文, 让按键不滞后.
+
+用法:
+    python3 tools/serial_mouse.py --port /dev/ttyUSB0
+    python3 tools/serial_mouse.py --port /dev/ttyUSB0 --scale 2 --invert-y
+    python3 tools/serial_mouse.py --port /dev/ttyUSB0 --dry-run
+    python3 tools/serial_mouse.py --selftest
+
+--selftest 不需要串口和鼠标设备, 只用固定的事件表检查编码结果.
+"""
+
+import argparse
+import os
+import select
+import struct
+import sys
+
+HEAD = b"\x1b[M"
+DELTA_MIN = -128
+DELTA_MAX = 127
+IDLE_FLUSH = 0.010          # 10ms 没有新事件就把累积的增量发出去
+READ_CHUNK = 3 * 64
+
+
+def encode(btn, dx, dy):
+    """拼一个 6 字节报文, 增量为 0 时也要发, 表示按键状态."""
+    btn &= 0x07
+    dx = max(DELTA_MIN, min(DELTA_MAX, int(dx)))
+    dy = max(DELTA_MIN, min(DELTA_MAX, int(dy)))
+    return HEAD + bytes((btn, dx & 0xFF, dy & 0xFF))
+
+
+class Packetizer:
+    """把相对移动事件合并成报文. push/flush 返回要发送的报文列表."""
+
+    def __init__(self, scale=1.0, invert_y=False):
+        self.scale = float(scale)
+        self.invert_y = bool(invert_y)
+        self.btn = 0
+        self.ax = 0.0
+        self.ay = 0.0
+        self.dirty = False      # 有还没发出去的增量
+
+    def _convert(self, dx, dy):
+        ax = dx * self.scale
+        ay = dy * self.scale
+        if self.invert_y:
+            ay = -ay
+        return ax, ay
+
+    def _take(self):
+        """取出当前累积量并清空, 返回一个报文."""
+        dx = int(round(self.ax))
+        dy = int(round(self.ay))
+        self.ax = 0.0
+        self.ay = 0.0
+        self.dirty = False
+        return encode(self.btn, dx, dy)
+
+    def push(self, btn, dx, dy):
+        btn &= 0x07
+        out = []
+
+        ax, ay = self._convert(dx, dy)
+
+        # 按键状态变了: 先把旧按键下累积的移动发出去, 新按键跟这次的增量一起发
+        if (btn != self.btn) and self.dirty:
+            out.append(self._take())
+        if btn != self.btn:
+            self.btn = btn
+            self.dirty = True       # 按键状态本身也要报一次
+
+        self.ax += ax
+        self.ay += ay
+        if (ax != 0.0) or (ay != 0.0):
+            self.dirty = True
+
+        # 超出报文范围就先发, 剩下的丢掉, 不让增量无限堆积
+        if (abs(self.ax) > DELTA_MAX) or (abs(self.ay) > DELTA_MAX):
+            out.append(self._take())
+
+        return out
+
+    def flush(self):
+        if not self.dirty:
+            return []
+        return [self._take()]
+
+
+# ----------------------------------------------------------------------
+# 自检: 固定的事件表 -> 固定的字节流
+# ----------------------------------------------------------------------
+
+def selftest():
+    cases = [
+        ("single move", [(0, 5, -5)], {}, b"\x1b[M\x00\x05\xfb"),
+        ("button down", [(1, 0, 0)], {}, b"\x1b[M\x01\x00\x00"),
+        ("clamp high", [(0, 300, 0)], {}, b"\x1b[M\x00\x7f\x00"),
+        ("clamp low", [(0, -300, 0)], {}, b"\x1b[M\x00\x80\x00"),
+        ("coalesce", [(0, 3, 4), (0, 5, 6)], {}, b"\x1b[M\x00\x08\x0a"),
+        ("button change", [(0, 3, 0), (1, 2, 0)], {},
+         b"\x1b[M\x00\x03\x00\x1b[M\x01\x02\x00"),
+        ("scale", [(0, 10, -10)], {"scale": 2.0}, b"\x1b[M\x00\x14\xec"),
+        ("invert y", [(0, 4, 6)], {"invert_y": True}, b"\x1b[M\x00\x04\xfa"),
+        ("scale clamp", [(0, 20, 0)], {"scale": 10.0}, b"\x1b[M\x00\x7f\x00"),
+        ("button mask", [(0xFF, 0, 0)], {}, b"\x1b[M\x07\x00\x00"),
+        ("no event", [], {}, b""),
+    ]
+
+    bad = 0
+    for name, events, opts, want in cases:
+        pk = Packetizer(**opts)
+        got = b""
+        for btn, dx, dy in events:
+            got += b"".join(pk.push(btn, dx, dy))
+        got += b"".join(pk.flush())
+        if got != want:
+            bad += 1
+            print("SELFTEST FAILED: %s: got %s, want %s"
+                  % (name, got.hex(" "), want.hex(" ")))
+
+    if bad:
+        print("SELFTEST FAILED: %d case(s)" % bad)
+        return 1
+
+    print("SELFTEST PASSED")
+    return 0
+
+
+# ----------------------------------------------------------------------
+# 正式运行: /dev/input/mice -> 串口
+# ----------------------------------------------------------------------
+
+def emit(pkt, args, ser):
+    if args.dry_run or ser is None:
+        print(" ".join("%02X" % b for b in pkt))
+    else:
+        ser.write(pkt)
+
+
+def run(args):
+    try:
+        import serial
+    except ImportError:
+        print("serial_mouse: 需要 pyserial: pip install pyserial", file=sys.stderr)
+        return 1
+
+    if args.scale <= 0.0:
+        print("serial_mouse: --scale 必须大于 0", file=sys.stderr)
+        return 1
+    if not args.port:
+        print("serial_mouse: 需要 --port, 例如 --port /dev/ttyUSB0", file=sys.stderr)
+        return 1
+
+    ser = None
+    if not args.dry_run:
+        ser = serial.Serial(args.port, 115200, timeout=0)
+
+    try:
+        fd = os.open(args.device, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        print("serial_mouse: 打不开 %s: %s" % (args.device, exc), file=sys.stderr)
+        return 1
+
+    print("serial_mouse: %s -> %s%s @115200, scale=%g%s"
+          % (args.device, args.port, " (dry run)" if args.dry_run else "",
+             args.scale, ", invert-y" if args.invert_y else ""))
+
+    pk = Packetizer(scale=args.scale, invert_y=args.invert_y)
+    leftover = b""
+
+    try:
+        while True:
+            ready, _, _ = select.select([fd], [], [], IDLE_FLUSH)
+            if ready:
+                data = leftover + os.read(fd, READ_CHUNK)
+                n = len(data) - len(data) % 3
+                leftover = data[n:]
+                for i in range(0, n, 3):
+                    btn, dx, dy = struct.unpack("bbb", data[i:i + 3])
+                    for pkt in pk.push(btn, dx, dy):
+                        emit(pkt, args, ser)
+            else:
+                for pkt in pk.flush():
+                    emit(pkt, args, ser)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        os.close(fd)
+        if ser is not None:
+            ser.close()
+
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="把主机鼠标转成 FPGA 串口鼠标报文 1B 5B 4D btn dx dy")
+    ap.add_argument("--port", help="串口设备, 例如 /dev/ttyUSB0 或 COM3")
+    ap.add_argument("--device", default="/dev/input/mice",
+                    help="相对鼠标事件设备, 默认 /dev/input/mice")
+    ap.add_argument("--scale", type=float, default=1.0,
+                    help="灵敏度倍数, 默认 1.0")
+    ap.add_argument("--invert-y", action="store_true",
+                    help="翻转竖直方向")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="不打开串口, 只打印报文")
+    ap.add_argument("--selftest", action="store_true",
+                    help="跑编码自检, 不需要串口和鼠标设备")
+    args = ap.parse_args(argv)
+
+    if args.selftest:
+        return selftest()
+    return run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

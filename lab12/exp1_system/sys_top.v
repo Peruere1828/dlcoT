@@ -6,11 +6,12 @@
 // 上板把这些文件全部加入 Vivado 工程:
 //
 //   sys_top.v      顶层连线、指令 BRAM、毫秒定时器、数码管扫描
-//   rv32ip.v       RV32I 五段流水线 CPU
-//   sys_bus.v      数据存储器、总线译码、字符显存写口、键盘 FIFO、外设寄存器
+//   rv32ip.v       RV32IM 五段流水线 CPU, 带机器模式 CSR、异常与中断
+//   sys_bus.v      数据存储器、总线译码、字符显存写口、键盘 FIFO、外设寄存器、
+//                  鼠标寄存器与中断控制器
 //   sys_video.v    VGA 时序、字符显存与字模、图形帧缓冲与调色板
 //   sys_keyboard.v PS/2 帧接收与扫描码转 ASCII
-//   sys_serial.v   串口收发、字节转键盘码、硬件加载器
+//   sys_serial.v   串口收发、字节转键盘码、串口鼠标包解析、硬件加载器
 //   sys_audio.v    双通道正弦波、包络与 8 位 PWM 音频
 //
 // 数据文件: main.hex 指令初始化, main_d.hex 数据初始化, vga_font.txt 字模,
@@ -32,6 +33,11 @@
 //   0x0030_0000         键盘数据, 低 8 位 ASCII, 读不出队
 //   0x0030_0004         键盘状态: bit0 有数据, bit1 溢出
 //   0x0030_0008         键盘弹出, 写任意值出队
+//   0x0030_0010         鼠标累计 dx, 16 位有符号, 只读
+//   0x0030_0014         鼠标累计 dy, 16 位有符号, 只读
+//   0x0030_0018         鼠标按键 {29'b0, btn}
+//   0x0030_001C         鼠标状态: bit0 有待处理事件
+//   0x0030_0020         鼠标应答, 写任意值清零位移并清待处理位
 //   0x0040_0000         毫秒定时器, 只读
 //   0x0050_0000         拨动开关 SW[15:0], 只读
 //   0x0060_0000         LED[14:0], 写
@@ -48,6 +54,13 @@
 //   0x00A0_0004         调色板数据, 低 12 位 RGB444
 //   0x00A0_0008         图形状态: bit0 清屏忙, bit1 场消隐
 //   0x00B0_0000         图形帧缓冲 320x240, 每像素一字节, 地址 y*320 + x
+//   0x00D0_0000         中断挂起: bit0 定时器(粘滞), bit1 键盘(电平),
+//                       bit2 鼠标(电平), bit3 串口(粘滞), 只读
+//   0x00D0_0004         中断屏蔽, 写
+//   0x00D0_0008         中断应答, 写 1 清定时器/串口的粘滞位
+//
+// 机器外部中断 = |(挂起 & 屏蔽), 接 CPU 的 irq_ext. 定时器每 1ms 产生一个
+// 挂起位, 键盘和鼠标是电平, 由 FIFO 出队和 MOUSE_ACK 清除.
 //
 // 串口 115200 8N1, 接 J6 USB-UART. 硬件加载器一直监听原始串口, 收到 ESC L
 // 就复位 CPU 并接管指令/数据存储器写端口, 协议见 sys_serial.v 的注释.
@@ -183,6 +196,14 @@ module sys_top #(
     wire        uart_key_push;
     wire [7:0]  uart_key_ch;
 
+    wire        uart_mouse_event;
+    wire [2:0]  uart_mouse_btn;
+    wire signed [8:0] uart_mouse_dx;
+    wire signed [8:0] uart_mouse_dy;
+
+    // 中断控制器输出, 接 CPU 的机器外部中断
+    wire        irq_ext;
+
     wire        kbd_flush;
     wire        ld_we_imem;
     wire        ld_we_dmem;
@@ -204,6 +225,10 @@ module sys_top #(
         .key_enable     (uart_console_enable),
         .key_push       (uart_key_push),
         .key_ch         (uart_key_ch),
+        .mouse_event    (uart_mouse_event),
+        .mouse_btn      (uart_mouse_btn),
+        .mouse_dx       (uart_mouse_dx),
+        .mouse_dy       (uart_mouse_dy),
         .cpu_hold       (loader_cpu_hold),
         .kbd_flush      (kbd_flush),
         .ld_we_imem     (ld_we_imem),
@@ -228,6 +253,7 @@ module sys_top #(
     rv32ip u_cpu (
         .clock        (cpu_clk),
         .reset        (cpu_reset),
+        .irq_ext      (irq_ext),
         .imemaddr     (imemaddr),
         .imemdataout  (imemdataout),
         .imemclk      (),
@@ -259,6 +285,27 @@ module sys_top #(
         .reset (reset_raw),
         .ms    (ms_cnt)
     );
+
+    // 毫秒计数跨到 CPU 时钟域: ms_cnt[0] 每 1ms 翻转一次, 三级触发器同步后
+    // 检测跳变, 得到 CPU 时钟域里一拍宽的 irq_timer_tick. 25MHz 采样 1ms
+    // 级的慢信号余量很大, 不会漏掉沿.
+    (* ASYNC_REG = "TRUE" *) reg ms_meta;
+    (* ASYNC_REG = "TRUE" *) reg ms_sync1;
+    reg ms_sync2;
+
+    initial begin
+        ms_meta  = 1'b0;
+        ms_sync1 = 1'b0;
+        ms_sync2 = 1'b0;
+    end
+
+    always @(posedge cpu_clk) begin
+        ms_meta  <= ms_cnt[0];
+        ms_sync1 <= ms_meta;
+        ms_sync2 <= ms_sync1;
+    end
+
+    wire irq_timer_tick = ms_sync1 ^ ms_sync2;
 
     // ------------------------------------------------------------------
     // 键盘: PS/2 帧接收 + 扫描码转 ASCII; 串口字节也并入同一个 FIFO
@@ -305,6 +352,7 @@ module sys_top #(
     wire        gfx_wr_ctrl, gfx_wr_pal, gfx_wr_pix;
     wire [17:0] gfx_waddr;
     wire [31:0] gfx_wdata;
+    wire [2:0]  gfx_wop;
     wire [31:0] gfx_ctrl_val, gfx_pal_val, gfx_status_val;
     wire        gfx_mode;
 
@@ -331,6 +379,7 @@ module sys_top #(
         .gfx_wr_pix   (gfx_wr_pix),
         .gfx_waddr    (gfx_waddr),
         .gfx_wdata    (gfx_wdata),
+        .gfx_wop      (gfx_wop),
         .gfx_ctrl_val (gfx_ctrl_val),
         .gfx_pal_val  (gfx_pal_val),
         .gfx_status_val(gfx_status_val),
@@ -338,6 +387,12 @@ module sys_top #(
         .kbd_push     (kbd_push),
         .kbd_flush    (kbd_flush),
         .ms_cnt       (ms_cnt),
+        .irq_timer_tick(irq_timer_tick),
+        .mouse_event  (uart_mouse_event),
+        .mouse_btn    (uart_mouse_btn),
+        .mouse_dx     (uart_mouse_dx),
+        .mouse_dy     (uart_mouse_dy),
+        .irq_ext      (irq_ext),
         .sw           (SW),
         .top_row      (top_row),
         .cursor       (cursor),
@@ -380,6 +435,7 @@ module sys_top #(
         .gfx_wr_pix    (gfx_wr_pix),
         .gfx_waddr     (gfx_waddr),
         .gfx_wdata     (gfx_wdata),
+        .gfx_wop       (gfx_wop),
         .gfx_ctrl_val  (gfx_ctrl_val),
         .gfx_pal_val   (gfx_pal_val),
         .gfx_status_val(gfx_status_val),

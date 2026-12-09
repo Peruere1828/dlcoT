@@ -20,6 +20,12 @@
  *   help          显示命令列表
  *   其它          显示 Unknown Command
  *
+ * 扩展命令:
+ *   irq [n]       显示定时器中断次数和中断总次数, 带 n 时等 n 个 tick 再显示一次
+ *   mouse         显示最近一次鼠标事件的 dx/dy/按键
+ *   bench [n]     整数运算跑分, 默认 200000 次迭代
+ *   breakout      打砖块小游戏, breakout test 只跑物理自检
+ *
  * 行编辑由 sys.c 的 readline 负责: 左右键移动光标, 上下键调历史,
  * Home/End/Delete 改行, Tab 补全命令名, Ctrl+A/E/L/C/U 是行首、行尾、
  * 清屏、取消当前行、清空当前行.
@@ -33,8 +39,12 @@ static char line[LINE_MAX + 1u];
 void entry(void);
 int  main(void);
 
-/* 程序入口: 设置栈指针后进入 main, main 不会返回 */
-void entry(void)
+/* 程序入口: 设置栈指针后进入 main, main 不会返回.
+ * 单独放进 entry 段, 链接脚本 sections.ld 把它排在 .text 最前面,
+ * 保证复位后从地址 0 取到入口指令. -O2 会重排同一个目标文件里的函数,
+ * 只把 entry 写在源码最前面已经不够了.
+ */
+__attribute__((section(".text.entry"))) void entry(void)
 {
     __asm__ volatile ("lui sp, 0x110");
     __asm__ volatile ("addi sp, sp, -4");
@@ -122,6 +132,7 @@ static const char *const g_cmds[] = {
     "hello", "help", "time", "fib", "calc", "mem",
     "echo", "led", "sw", "mines", "gfx",
     "beep", "note", "piano", "music", "vol",
+    "irq", "mouse", "bench", "breakout",
     "history", "clear"
 };
 
@@ -139,6 +150,118 @@ static void put_2d(u32 v)
 {
     putch((char)('0' + (v / 10u) % 10u));
     putch((char)('0' + v % 10u));
+}
+
+/* ================= 中断计数、鼠标与跑分 ================= */
+
+#define BENCH_DEFAULT 200000u
+#define BENCH_OPS     6u        /* 一次迭代算 6 条运算, 只有乘加异或移位和移位 */
+
+/* 累加结果放 volatile, 防止 -O2 把整个循环优化掉 */
+static volatile u32 bench_acc;
+
+static void bench_print(u32 ms, u32 ops)
+{
+    puts("bench: ");
+    put_dec((int)ops);
+    puts(" ops ");
+    put_dec((int)ms);
+    puts(" ms ");
+    put_dec((int)(ops / ms));
+    puts(" kop/s sum=0x");
+    put_hex(bench_acc, 8);
+    putch('\n');
+}
+
+/* 整数负载: 乘、异或、循环移位, 每 16 次再做一次除法和取余.
+ * 除法多周期, 放在循环里每次做会让默认的 20 万次迭代拖到一秒钟以上.
+ */
+static void bench_run(u32 n)
+{
+    u32 i;
+    u32 a = 12345u;
+    u32 t0;
+    u32 ms;
+
+    if (n == 0u)
+        n = BENCH_DEFAULT;
+    if (n > 50000000u)
+        n = 50000000u;
+
+    t0 = millis();
+    for (i = 0; i < n; i++) {
+        a = a * 1664525u + 1013904223u;
+        a ^= a >> 13;
+        a = (a << 7) | (a >> 25);
+        if ((i & 15u) == 0u)
+            a = a / 3u + a % 7u;
+        bench_acc = a;
+    }
+    ms = millis() - t0;
+    if (ms == 0u)
+        ms = 1u;
+
+    bench_print(ms, n * BENCH_OPS);
+}
+
+/* 中断计数. 带参数时等 n 个定时器 tick 再打印一次, 等不到就退出,
+ * 屏幕上能看出中断没有在走.
+ */
+static void cmd_irq(const char *arg)
+{
+    u32 n;
+    u32 t0;
+    u32 m0;
+
+    puts("irq: ticks=");
+    put_dec((int)irq_ticks_get());
+    puts(" count=");
+    put_dec((int)irq_count_get());
+    puts(" trap=");
+    put_dec((int)irq_trap_count());
+    putch('\n');
+
+    if (*arg == '\0')
+        return;
+    if (!parse_uint(arg, &n)) {
+        puts("irq: bad count\n");
+        return;
+    }
+
+    t0 = irq_ticks_get();
+    m0 = millis();
+    while ((irq_ticks_get() - t0) < n) {
+        if ((millis() - m0) > (n + 1000u))
+            break;
+    }
+
+    puts("irq: ticks=");
+    put_dec((int)irq_ticks_get());
+    puts(" count=");
+    put_dec((int)irq_count_get());
+    puts(" trap=");
+    put_dec((int)irq_trap_count());
+    putch('\n');
+}
+
+static void cmd_mouse(void)
+{
+    int dx = 0;
+    int dy = 0;
+    u32 btn = 0;
+
+    if (!mouse_read(&dx, &dy, &btn)) {
+        puts("mouse: no event\n");
+        return;
+    }
+
+    puts("mouse: dx=");
+    put_dec(dx);
+    puts(" dy=");
+    put_dec(dy);
+    puts(" btn=");
+    put_hex(btn, 1);
+    putch('\n');
 }
 
 /* ================= 整数表达式计算 =================
@@ -401,8 +524,26 @@ static void run_command(char *s)
             putch('\n');
         }
     } else if (streq(name, "help")) {
-        puts("cmds: hello time fib calc mem echo led sw mines gfx history clear help\n");
-        puts("audio: beep note piano music vol; keys: Left/Right, Up/Down, Tab\n");
+        puts("cmds: hello time fib irq mouse bench breakout calc mem echo led sw\n");
+        puts("mines gfx history clear help; audio: beep note piano music vol\n");
+    } else if (streq(name, "irq")) {
+        cmd_irq(arg);
+    } else if (streq(name, "mouse")) {
+        cmd_mouse();
+    } else if (streq(name, "bench")) {
+        u32 bn = BENCH_DEFAULT;
+
+        if ((*arg != '\0') && !parse_uint(arg, &bn))
+            puts("bench: bad count\n");
+        else
+            bench_run(bn);
+    } else if (streq(name, "breakout")) {
+        if (streq(arg, "test"))
+            game_breakout_test();
+        else if (*arg == '\0')
+            game_breakout();
+        else
+            puts("breakout: test\n");
     } else if (streq(name, "echo")) {
         puts(arg);
         putch('\n');
@@ -558,6 +699,7 @@ int main(void)
 {
     int n;
 
+    irq_init();
     vga_init();
     audio_init();
 

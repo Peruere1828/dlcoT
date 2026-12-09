@@ -2,13 +2,13 @@
 
 本文件回答一个问题：`exp1_system` 已经通过验收之后，用手上现有的板子和外设，还能把系统做到什么程度。
 
-本次新增的物理接口限定为两个：3.5mm 音频输出和 RJ-45 以太网。串口复用 J6 现有的 USB-UART，VGA、PS/2 键盘、开关、LED、数码管都是板上已有的。板载温度、加速度计、麦克风不使用，USB HOST 不扩展，SD 卡和摄像头不做。
+本次新增的物理接口以 3.5mm 音频输出为主。串口复用 J6 现有的 USB-UART，鼠标也走这条串口；VGA、PS/2 键盘、开关、LED、数码管都是板上已有的。RJ-45 以太网的方案保留在 3.6，但按用户要求本轮暂时跳过。板载温度、加速度计、麦克风不使用，USB HOST 不扩展，SD 卡和摄像头不做。
 
 依据：`PLAN.md`、`exp1_system/` 现有源码、`refs/01`–`06`、`labextend.pdf`、Nexys A7 参考手册，以及目前能提供的硬件条件。`PLAN.md` 第 7 节保留为索引，具体方案放在这里。
 
 ## 0. 结论
 
-现有系统已经是一个完整的 RV32I 计算机：五段流水线 CPU、64KB 数据存储器、字符显存、320×240 图形层、VGA、PS/2 键盘、串口控制台与加载器、PWM 音频、定时器、MMIO 总线、C 工具链、命令行编辑、扫雷和七个自检 testbench。扩展不需要重写系统，围绕现有 MMIO 总线加外设、围绕现有 CPU 加指令和异常即可。
+现有系统已经是一个完整的 RV32IM 计算机：五段流水线 CPU、M 模式 CSR 和中断、64KB 数据存储器、字符显存、320×240 图形层、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、PWM 音频、定时器、MMIO 总线、C 工具链、命令行编辑、扫雷、打砖块和十个自检 testbench。扩展不需要重写系统，围绕现有 MMIO 总线加外设、围绕现有 CPU 加指令和异常即可。
 
 优先顺序按“投入产出比”排：
 
@@ -16,16 +16,17 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | P0 | 串口控制台 + 串口加载器 | 没有键盘也能输入；改软件不用重新综合 | 一根 USB 线 | 1–2 天 | 低 |
 | P0 | PWM 音频 + 键盘钢琴 + 音乐播放（已完成） | 新增 3.5mm 音频输出 | 耳机 | 1 天 | 低 |
-| P1 | 以太网 MDIO 自检、ping、UDP | 新增 RJ-45 网络接口 | 网线、笔记本侧网口 | 4–8 天 | 高 |
-| P1 | RV32IM + `-O2` + `bench` | 乘除法提速，报告里有性能数据 | 无 | 1–2 天 | 低 |
-| P1 | 图形模式 + 绘图库 + 演示 | 从字符终端升级到图形界面 | VGA 显示器 | 3–5 天 | 中 |
-| P1 | CSR、trap、中断 | 实时时钟、键盘中断、简单调度 | 无 | 2–3 天 | 中 |
+| P1 | 以太网 MDIO 自检、ping、UDP | 新增 RJ-45 网络接口 | 网线、笔记本侧网口 | 4–8 天 | 高（本轮跳过） |
+| P1 | RV32IM + `-O2` + `bench`（已完成） | 乘除法提速，报告里有性能数据 | 无 | 1–2 天 | 低 |
+| P1 | 图形模式 + 绘图库 + 演示（已完成） | 从字符终端升级到图形界面 | VGA 显示器 | 3–5 天 | 中 |
+| P1 | CSR、trap、中断（已完成） | 实时时钟、键盘中断、简单调度 | 无 | 2–3 天 | 中 |
+| P1 | 串口鼠标 + 图形游戏（已完成） | 键鼠交互，图形层有可玩内容 | 笔记本鼠标 | 1–2 天 | 中 |
 | P2 | QSPI 资源读取 | 没有 SD 时的非易失存储 | 无 | 3–5 天 | 中高 |
 | P3 | DDR2、Cache、AM 移植 | 大内存、大显存、benchmark | 无 | 数周 | 高 |
 
 新增的物理接口只有音频输出和以太网两个。串口复用 J6 现有的 USB-UART，VGA、PS/2 键盘、开关、LED、数码管都是板上已有的。图形和 CPU 扩展不增加接口，属于系统内部升级。
 
-执行情况：串口控制台与加载器、图形模式已于 2026-12-06 完成并上板；音频于 2026-12-08 完成仿真；下一步在以太网和 RV32IM 之间选。
+执行情况：串口控制台与加载器、图形模式已于 2026-12-06 完成并上板；音频于 2026-12-08 完成仿真；2026-12-09 完成 RV32IM、CSR/trap/中断、串口鼠标和图形打砖块，本地仿真通过，按用户要求暂不上板；以太网本轮跳过。
 
 如果只有一个星期，做串口加图形，再花半天做以太网 MDIO 自检。如果有两周，按第 4 节路线 E 排：串口与加载器 → 音频 → 以太网自检和 ping/UDP → RV32IM/CSR 或图形。以太网先过 MDIO 自检，失败就转路线 B1，见 3.6。
 
@@ -40,7 +41,7 @@
 | `exp1_system/sys_video.v` | VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
 | `exp1_system/sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
 | `exp1_system/sys_serial.v` | 115200 串口收发、字节转键码、硬件加载器 |
-| `exp1_system/rv32ip.v` | 五段流水线 RV32I CPU，25MHz，load-use 阻塞、两级前转、EX 阶段解析跳转 |
+| `exp1_system/rv32ip.v` | 五段流水线 RV32IM CPU，25MHz，M 扩展、CSR、异常与中断，load-use 阻塞、两级前转、EX 阶段解析跳转 |
 | `exp1_system/sys_top.xdc` | 引脚约束，含开关、LED、数码管、PS/2、VGA、J6 串口 |
 | `exp1_system/sw/` | `main.c`、`sys.c`、`gfx.c`、`mines.c`、`sys.h`、`mul.c`、Makefile、链接脚本 |
 | `exp1_system/uart_tb.v`、`loader_tb.v` | 串口收发与加载器协议，`TEST PASSED` |
@@ -69,7 +70,7 @@
 - `rv32ip` 的 `dbgdata` 是当前 PC，顶层例化时写的是 `.dbgdata ()`，接出来就能在数码管和 `mem` 命令里看 PC，不需要改 CPU。
 - 字符层的背景是透明的，只有 `font_bit` 和光标位置点亮像素。图形层的像素直接当背景，字模像素覆盖成白色，终端文字仍然可读。这两层已经在 `sys_video` 里合成。
 - CPU 的 `stallIF/stallID/stallEX` 和 `flushIF/flushID` 已经存在，RV32IM 的除法多周期阻塞可以复用这套逻辑。
-- Makefile 默认 `OPT ?= -O0`。改成 `-O2` 只需要一行，但必须重跑七个 testbench，确认 `volatile` 的 MMIO 轮询没有被优化掉。
+- Makefile 默认 `OPT ?= -O0`。改成 `-O2` 只需要一行，但必须重跑全部 testbench，确认 `volatile` 的 MMIO 轮询没有被优化掉。
 - `main_d.hex` 被补齐到 16384 字。加载脚本只发送到最后一个非零字，当前实际是 325 个字，不要每次传整份文本。
 
 ## 2. 硬件条件核查
@@ -301,6 +302,8 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 
 **风险。** 低到中。乘法的符号扩展、`mulhsu` 的混合符号、除法的余数符号是常见错误；流水线阻塞和最开始的 load-use 阻塞叠加时要保证只阻塞一次。
 
+**实现情况（2026-12-09）。** `rv32ip.v` 已升级到 RV32IM。四条乘法用 64 位乘积组合，单周期出结果；四条除法用恢复余数法迭代 32 拍，`div_wait` 复用 IF/ID/EX 阻塞并给 EX/MEM 插气泡，除零和 `INT_MIN / -1` 按规范处理。软件默认 `-march=rv32im -O2`，不再链接 `mul.c`，当前固件有 72 条 M 扩展指令。`rv32im_tb` 用 37 个结果覆盖正负乘、三种高位乘、负数除法和除零，全部通过。`Makefile` 保留 `RV32I=1` 开关，可以退回 RV32I 加 `mul.c` 做对比。
+
 ### 3.4 P1 CSR、trap、中断
 
 **做什么。** 加 Zicsr 指令和 M 模式异常：`mstatus`、`mie`、`mip`、`mtvec`、`mepc`、`mcause`、`mtval`、`mscratch`、`mcycle`、`minstret`、`mhartid`；实现 `csrrw/csrrs/csrrc` 及其立即数形式、`mret`、`ecall`、`ebreak`。
@@ -321,6 +324,8 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 - 中断和分支、load-use 同时发生时最容易出错，专门加一组“中断正好落在 load 后一条指令”的用例。
 
 **风险。** 中。五段流水线的精确异常要冲刷 IF/ID/EX 并保存正确 PC，建议在 RV32IM 稳定之后再做，单独开分支。
+
+**实现情况（2026-12-09）。** CPU 实现 `mstatus/misa/mie/mtvec/mscratch/mepc/mcause/mtval/mip`，CSR 指令在 EX 读写，写 CSR 时让 ID 停一拍解决读写冒险。同步异常覆盖非法指令、`ecall`、`ebreak`、非对齐 load/store；中断在 ID 阶段接收，`mepc` 指向未执行指令。中断控制器是 `0x00D0_0000` 的 PEND/MASK/ACK，四路为定时器、键盘、鼠标、串口，`irq_ext = |(PEND & MASK)`。软件在 `sw/irq.c`：陷阱入口保存全部寄存器，键盘搬进 256 字节环形缓冲，鼠标读走后应答，`getchar` 先取环形缓冲。`csr_tb` 覆盖 CSR 读写、异常入口、`mret` 和外部中断；`sys_game_tb` 用 `irq 3` 检查 1ms 定时器中断真的在走。
 
 ### 3.5 P1 图形模式
 
@@ -352,6 +357,8 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 - 上板先显示测试图，再跑演示；模式切回字符终端，确认终端不受影响。
 
 **风险。** 中。BRAM 推断、VGA 流水线延迟、显存地址译码、CPU 写带宽是主要问题。先用测试图把时序对齐，再做绘图库。
+
+**鼠标与游戏（2026-12-09）。** 帧缓冲写口扩展为按 `dmemop` 支持 `sb/sh/sw`，游戏用 32 位写一次填四个像素。鼠标走 J6 串口，主机 `tools/serial_mouse.py` 发 `1B 5B 4D btn dx dy`，`uart_mouse` 吞掉 payload，鼠标寄存器在 `0x0030_0010` 到 `0x0030_0020`，事件接 PIC bit2。`sw/game.c` 实现打砖块：鼠标水平位移一比一映射挡板，方向键每次 6 像素，空格或左键发球，`P` 暂停，`Q` 退出；`breakout test` 跑 200 步确定性物理。`sys_game_tb` 在真实游戏主循环里验证了挡板 140→146→186、发球和退出。
 
 **实现情况（2026-12-06）。** 已按本节实现：`sys_video.v` 里 19200×32 的 simple dual-port BRAM 存 320×240 8bpp 帧缓冲，写口按 4 位字节使能，读口在 `pclk`；256 项 RGB444 调色板；硬件清屏引擎 19200 个周期完成；字符层延迟两拍与图形对齐，字模像素显示白色。软件在 `sw/gfx.c`，提供像素、直线、矩形、填充、圆和 `test/plasma/stars/cube/mandel` 五个演示。`gfx_tb` 覆盖调色板、字节写、清屏、2 倍放大和文字叠加，全系统 `sys_top_tb` 里用真实 C 程序验证了写帧缓冲与退出。"自动清屏" 用硬件引擎而不是软件逐字节写，星空演示因此能跑满 60Hz。
 
@@ -498,11 +505,12 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 | `uart_tb.v` | 发送字节序列、接收采样、帧错误、溢出、115200 分频 |
 | `loader_tb.v` | 进入加载模式、清空、写 imem/dmem、运行、重复地址 |
 | `audio_tb.v` | PWM 周期、占空比、音高、开漏高阻、包络 |
-| `rv32im_tb.v` | 乘除边界、随机向量、符号扩展、流水线阻塞 |
-| `csr_tb.v` | CSR 读写、trap 入口、`mret`、中断和 load-use 叠加 |
-| `gfx_tb.v` | 帧缓冲读写、调色板、VGA 坐标采样、文字叠加 |
-| `eth_tb.v` | RMII PHY 模型、ARP、ICMP、校验和 |
-| `sys_mmio_tb.v` | 现有外设回归，加新寄存器的读写 |
+| `rv32im_tb.v` | 乘除边界、符号扩展、除零、`INT_MIN / -1` |
+| `csr_tb.v` | CSR 读写、trap 入口、`mret`、外部中断和 load-use 叠加 |
+| `gfx_tb.v` | 帧缓冲字节/半字/字写、调色板、VGA 坐标采样、文字叠加 |
+| `eth_tb.v` | RMII PHY 模型、ARP、ICMP、校验和（本轮未做） |
+| `sys_mmio_tb.v` | 现有外设回归，PIC 与鼠标寄存器 |
+| `sys_game_tb.v` | 串口鼠标、定时器中断、打砖块物理与真实主循环 |
 | `sys_top_tb.v` | 现有命令回归，加串口输入、加载器、音频命令 |
 
 iverilog 预检命令沿用 README 的写法，例如：
@@ -515,7 +523,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
             sys_serial.v sys_audio.v sys_top_tb.v && vvp /tmp/sim.out"
 ```
 
-新增的 testbench 单独编译，避免全系统仿真时间过长。全系统仿真目前约 167ms，加入以太网后不要盲目拉长，用外设级 testbench 覆盖细节。
+新增的 testbench 单独编译，避免全系统仿真时间过长。`sys_top_tb` 现在约 70ms，`sys_game_tb` 约 127ms；加入以太网后不要盲目拉长，用外设级 testbench 覆盖细节。
 
 ### 5.2 上板顺序
 
@@ -527,7 +535,8 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 4. 串口加载器：下载一个改过的 `main.hex`，运行，复位。
 5. 音频：`beep 440 500`，用耳朵听音高；频率准确性由 testbench 保证，有调音器 App 再核对。
 6. 图形：测试图、演示、切回终端。
-7. 以太网：链路灯、MDIO ID、`ping`、UDP。
+7. 中断与鼠标：`irq 5` 看 tick，`mouse` 看位移，`breakout` 用键鼠玩一局。
+8. 以太网：链路灯、MDIO ID、`ping`、UDP（本轮跳过）。
 
 每一步都保留上一个可工作的版本。建议用 git 标签：`basic-ok`、`uart-ok`、`audio-ok`、`eth-ok`、`gfx-ok`，出问题时能退回去。
 

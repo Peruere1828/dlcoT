@@ -71,6 +71,47 @@
 #define GFX_W       320u
 #define GFX_H       240u
 
+/* 串口鼠标: 主机发 1B 5B 4D btn dx dy 六字节, 硬件解析后只把增量放进寄存器,
+ * 输入报告不会进入键盘 FIFO.
+ */
+#define MOUSE_DX    0x00300010u   /* 有符号 16 位, 上次应答以来的水平累计增量 */
+#define MOUSE_DY    0x00300014u   /* 有符号 16 位, 向下为正 */
+#define MOUSE_BTN   0x00300018u   /* bit0 左键, bit1 右键, bit2 中键 */
+#define MOUSE_ST    0x0030001Cu   /* bit0 有待处理数据 */
+#define MOUSE_ACK   0x00300020u   /* 写任意值清 pending 和 dx/dy, 按键保持 */
+
+#define MOUSE_PENDING  0x1u
+#define MOUSE_BTN_LEFT  0x1u
+#define MOUSE_BTN_RIGHT 0x2u
+#define MOUSE_BTN_MID   0x4u
+
+/* ==================================================================
+ * 中断控制器与中断模型
+ *
+ * CPU 是 RV32IM, 带 M 模式 CSR. 上电后 irq_init 把 mtvec 指向汇编陷阱入口,
+ * 打开 mstatus.MIE 和 mie.MEIE, 机器外部中断在指令边界上进入 trap,
+ * mcause = 0x8000_000B, mepc 指向还没执行的那条指令, 中断返回时不加 4.
+ *
+ * 中断控制器在 0x00D0_0000, 三个寄存器:
+ *   PEND  只读. bit0 毫秒定时器, 粘滞, 写 ACK 清; bit1 键盘 FIFO 非空, 电平;
+ *         bit2 鼠标有待处理数据, 电平; bit3 串口收到字节, 粘滞, 写 ACK 清.
+ *   MASK  写. irq_ext = PEND & MASK, 只有被放行的位才会产生中断.
+ *   ACK   写 1 清对应的粘滞位. 键盘没有粘滞位, 把 FIFO 掏空就自然消失;
+ *         鼠标同样写在 MOUSE_ACK 上.
+ *
+ * 中断服务程序 trap_c 在 irq.c: 定时器只累加计数, 键盘把硬件 FIFO 搬进
+ * 256 字节软件环形缓冲, 鼠标把 dx/dy/btn 累加到软件状态. getchar 先取
+ * 软件环形缓冲, 空了才查硬件 FIFO, 所以命令行的字符顺序不受影响.
+ * ================================================================== */
+#define PIC_PEND    0x00D00000u   /* 只读 */
+#define PIC_MASK    0x00D00004u   /* 写 */
+#define PIC_ACK     0x00D00008u   /* 写 1 清粘滞位 */
+
+#define PIC_IRQ_TIMER  0x1u
+#define PIC_IRQ_KBD    0x2u
+#define PIC_IRQ_MOUSE  0x4u
+#define PIC_IRQ_UART   0x8u
+
 /* 键盘送来的特殊键: 硬件在 ps2_ascii 里把扫描码映射成这些控制字节.
  * 取值都小于 0x20 或等于 0x7F, 不会和可打印字符冲突.
  */
@@ -163,6 +204,20 @@ void gfx_plasma(void);
 void gfx_stars(void);
 void gfx_cube(void);
 void gfx_mandel(void);
+
+/* 打砖块小游戏, 实现见 game.c; test 只跑物理, 不开图形 */
+void game_breakout(void);
+void game_breakout_test(void);
+
+/* 中断与陷阱, 实现见 irq.c */
+void irq_init(void);
+u32  irq_ticks_get(void);          /* 定时器中断次数, 约等于毫秒 */
+u32  irq_count_get(void);          /* 进入中断的总次数 */
+u32  irq_trap_count(void);         /* 同步异常次数, 正常为 0 */
+int  irq_ring_pop(void);           /* 软件键盘环形缓冲取一字节, 空返回 -1 */
+u32  irq_lock(void);               /* 关中断并返回原来的 mstatus.MIE */
+void irq_unlock(u32 m);            /* 恢复 irq_lock 之前的中断状态 */
+int  mouse_read(int *dx, int *dy, u32 *btn);   /* 有事件返回 1 并清零 */
 
 int  getchar(void);
 u32  millis(void);

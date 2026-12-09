@@ -4,8 +4,8 @@
 // 数据总线译码与外设寄存器
 //
 // 数据存储器、字符显存、键盘 FIFO、LED/调试寄存器、串口控制寄存器、图形
-// 寄存器都挂在这条总线上. 外设寄存器写在时钟下降沿, 读是组合逻辑, 由
-// MEM 级的 dmemaddr 直接译码, 下一个下降沿被 WB 采样.
+// 寄存器、鼠标寄存器、中断控制器都挂在这条总线上. 外设寄存器写在时钟下降
+// 沿, 读是组合逻辑, 由 MEM 级的 dmemaddr 直接译码, 下一个下降沿被 WB 采样.
 //
 // 字符显存在 sys_video.v 里 (VGA 读端口和字模在一起), 这里只送写口和地址.
 // 图形帧缓冲在 sys_video.v 的 sys_gfx 里, 这里只产生写选通.
@@ -32,6 +32,7 @@ module sys_bus #(
     output wire        gfx_wr_pix,
     output wire [17:0] gfx_waddr,
     output wire [31:0] gfx_wdata,
+    output wire [2:0]  gfx_wop,
     input  wire [31:0] gfx_ctrl_val,
     input  wire [31:0] gfx_pal_val,
     input  wire [31:0] gfx_status_val,
@@ -41,6 +42,13 @@ module sys_bus #(
     input  wire        kbd_flush,
     // 定时器
     input  wire [31:0] ms_cnt,
+    // 中断控制器与鼠标
+    input  wire        irq_timer_tick,       // 每个毫秒一拍的脉冲
+    input  wire        mouse_event,          // 收到一个完整的鼠标包
+    input  wire [2:0]  mouse_btn,
+    input  wire signed [8:0] mouse_dx,
+    input  wire signed [8:0] mouse_dy,
+    output wire        irq_ext,              // 送 CPU 的机器外部中断
     // 板上 I/O
     input  wire [15:0] sw,
     output wire [4:0]  top_row,
@@ -76,6 +84,11 @@ module sys_bus #(
                       ADDR_KBD_DAT = 32'h0030_0000,
                       ADDR_KBD_ST  = 32'h0030_0004,
                       ADDR_KBD_POP = 32'h0030_0008,
+                      ADDR_MOUSE_DX= 32'h0030_0010,
+                      ADDR_MOUSE_DY= 32'h0030_0014,
+                      ADDR_MOUSE_BTN=32'h0030_0018,
+                      ADDR_MOUSE_ST= 32'h0030_001C,
+                      ADDR_MOUSE_ACK=32'h0030_0020,
                       ADDR_TIMER   = 32'h0040_0000,
                       ADDR_SW      = 32'h0050_0000,
                       ADDR_LED     = 32'h0060_0000,
@@ -90,7 +103,10 @@ module sys_bus #(
                       ADDR_GFX_CTRL= 32'h00A0_0000,
                       ADDR_GFX_PAL = 32'h00A0_0004,
                       ADDR_GFX_ST  = 32'h00A0_0008,
-                      ADDR_FB_BASE = 32'h00B0_0000;
+                      ADDR_FB_BASE = 32'h00B0_0000,
+                      ADDR_PIC_PEND= 32'h00D0_0000,
+                      ADDR_PIC_MASK= 32'h00D0_0004,
+                      ADDR_PIC_ACK = 32'h00D0_0008;
 
     localparam [31:0] FB_BYTES = 32'd76800;
 
@@ -116,6 +132,9 @@ module sys_bus #(
     wire wr_aud_ctrl = we & (addr == ADDR_AUD_CTRL);
     wire wr_aud_step0= we & (addr == ADDR_AUD_STEP0);
     wire wr_aud_step1= we & (addr == ADDR_AUD_STEP1);
+    wire wr_mouse_ack= we & (addr == ADDR_MOUSE_ACK);
+    wire wr_pic_mask = we & (addr == ADDR_PIC_MASK);
+    wire wr_pic_ack  = we & (addr == ADDR_PIC_ACK);
 
     assign char_we    = we & sel_char;
     assign char_waddr = addr[11:0];
@@ -126,6 +145,7 @@ module sys_bus #(
     assign gfx_wr_pix  = we & sel_fb;
     assign gfx_waddr   = addr[17:0];
     assign gfx_wdata   = datain;
+    assign gfx_wop     = memop;
 
     // 音频写口: sys_audio 在 100MHz 域自己锁存, 这里同时保留一份影子
     // 寄存器供 CPU 读回, 读回值不跨时钟域.
@@ -182,6 +202,46 @@ module sys_bus #(
     reg [31:0] aud_step0_r;
     reg [31:0] aud_step1_r;
 
+    // ------------------------------------------------------------------
+    // 鼠标寄存器与中断控制器
+    //
+    // 鼠标位移按 16 位有符号累加: 没有待处理事件时从新位移开始累加, 已经有
+    // 待处理事件时继续往上加, 到 +-32767 饱和. 软件读 MOUSE_ACK 清零.
+    // 中断控制器四个源: bit0 定时器 (粘滞), bit1 键盘 (FIFO 非空, 电平),
+    // bit2 鼠标 (有待处理事件, 电平), bit3 串口 (收到字节, 粘滞).
+    // ------------------------------------------------------------------
+    reg signed [15:0] mouse_dx_r;
+    reg signed [15:0] mouse_dy_r;
+    reg [2:0]  mouse_btn_r;
+    reg        mouse_pend;
+    reg        pic_timer_pend;
+    reg        pic_uart_pend;
+    reg [31:0] pic_mask;
+
+    // 17 位和饱和到 16 位有符号范围
+    function signed [15:0] sat16;
+        input signed [16:0] v;
+        begin
+            if (v > 17'sd32767)
+                sat16 = 16'sh7fff;
+            else if (v < -17'sd32768)
+                sat16 = 16'sh8000;
+            else
+                sat16 = v[15:0];
+        end
+    endfunction
+
+    wire signed [16:0] mouse_dx_sum =
+        {mouse_dx_r[15], mouse_dx_r} + {{8{mouse_dx[8]}}, mouse_dx};
+    wire signed [16:0] mouse_dy_sum =
+        {mouse_dy_r[15], mouse_dy_r} + {{8{mouse_dy[8]}}, mouse_dy};
+
+    // 中断挂起位: 读 PEND 没有任何副作用
+    wire [31:0] pic_pend = {28'b0, pic_uart_pend, mouse_pend,
+                            kbd_valid, pic_timer_pend};
+
+    assign irq_ext = |(pic_pend & pic_mask);
+
     // 包络状态来自 100MHz 域, 只用于调试. 打两拍再读, 避免亚稳态.
     (* ASYNC_REG = "TRUE" *) reg [15:0] aud_st_m;
     (* ASYNC_REG = "TRUE" *) reg [15:0] aud_st_s;
@@ -215,6 +275,13 @@ module sys_bus #(
         aud_step1_r     = 32'd0;
         aud_st_m        = 16'd0;
         aud_st_s        = 16'd0;
+        mouse_dx_r      = 16'sd0;
+        mouse_dy_r      = 16'sd0;
+        mouse_btn_r     = 3'd0;
+        mouse_pend      = 1'b0;
+        pic_timer_pend  = 1'b0;
+        pic_uart_pend   = 1'b0;
+        pic_mask        = 32'd0;
     end
 
     always @(negedge clk) begin
@@ -240,6 +307,13 @@ module sys_bus #(
             aud_step1_r     <= 32'd0;
             aud_st_m        <= 16'd0;
             aud_st_s        <= 16'd0;
+            mouse_dx_r      <= 16'sd0;
+            mouse_dy_r      <= 16'sd0;
+            mouse_btn_r     <= 3'd0;
+            mouse_pend      <= 1'b0;
+            pic_timer_pend  <= 1'b0;
+            pic_uart_pend   <= 1'b0;
+            pic_mask        <= 32'd0;
         end else begin
             aud_st_m <= aud_status[15:0];
             aud_st_s <= aud_st_m;
@@ -300,6 +374,41 @@ module sys_bus #(
             end
             if (uart_rx_frame_error)
                 uart_rx_fe_st <= 1'b1;
+
+            // 鼠标: 有待处理事件时累加新位移, 否则从这次位移开始
+            if (mouse_event) begin
+                if (mouse_pend) begin
+                    mouse_dx_r <= sat16(mouse_dx_sum);
+                    mouse_dy_r <= sat16(mouse_dy_sum);
+                end else begin
+                    mouse_dx_r <= {{7{mouse_dx[8]}}, mouse_dx};
+                    mouse_dy_r <= {{7{mouse_dy[8]}}, mouse_dy};
+                end
+                mouse_btn_r <= mouse_btn;
+                mouse_pend  <= 1'b1;
+            end
+            // 确认和新的鼠标包同一拍到达时保留新包, 否则会丢掉一次位移
+            if (wr_mouse_ack && ~mouse_event) begin
+                mouse_pend <= 1'b0;
+                mouse_dx_r <= 16'sd0;
+                mouse_dy_r <= 16'sd0;
+            end
+
+            // 中断控制器: 定时器和串口的挂起位粘滞, 写 ACK 的对应位清零;
+            // 键盘和鼠标的挂起位是电平, 各自通过 FIFO 出队和 MOUSE_ACK 清除
+            if (irq_timer_tick)
+                pic_timer_pend <= 1'b1;
+            if (uart_rx_valid)
+                pic_uart_pend  <= 1'b1;
+            if (wr_pic_mask)
+                pic_mask <= datain;
+            // 确认和新事件同一拍到达时保留新事件, 否则会少计一次中断
+            if (wr_pic_ack) begin
+                if (datain[0] && ~irq_timer_tick)
+                    pic_timer_pend <= 1'b0;
+                if (datain[3] && ~uart_rx_valid)
+                    pic_uart_pend  <= 1'b0;
+            end
         end
     end
 
@@ -331,6 +440,10 @@ module sys_bus #(
                 ADDR_CURSOR:  dataout = {20'b0, cursor_r};
                 ADDR_KBD_DAT: dataout = {24'b0, kfifo[kfifo_rptr]};
                 ADDR_KBD_ST:  dataout = {30'b0, kbd_overflow, kbd_valid};
+                ADDR_MOUSE_DX:dataout = {{16{mouse_dx_r[15]}}, mouse_dx_r};
+                ADDR_MOUSE_DY:dataout = {{16{mouse_dy_r[15]}}, mouse_dy_r};
+                ADDR_MOUSE_BTN:dataout = {29'b0, mouse_btn_r};
+                ADDR_MOUSE_ST:dataout = {31'b0, mouse_pend};
                 ADDR_TIMER:   dataout = ms_cnt;
                 ADDR_SW:      dataout = {16'b0, sw};
                 ADDR_DBG:     dataout = dbg_r;
@@ -342,6 +455,8 @@ module sys_bus #(
                 ADDR_AUD_STEP0: dataout = aud_step0_r;
                 ADDR_AUD_STEP1: dataout = aud_step1_r;
                 ADDR_AUD_ST:    dataout = {16'b0, aud_st_s};
+                ADDR_PIC_PEND:  dataout = pic_pend;
+                ADDR_PIC_MASK:  dataout = pic_mask;
                 default:      dataout = 32'b0;
             endcase
         end

@@ -34,6 +34,7 @@ module sys_video #(
     input  wire        gfx_wr_pix,
     input  wire [17:0] gfx_waddr,
     input  wire [31:0] gfx_wdata,
+    input  wire [2:0]  gfx_wop,
     output wire [31:0] gfx_ctrl_val,
     output wire [31:0] gfx_pal_val,
     output wire [31:0] gfx_status_val,
@@ -137,6 +138,7 @@ module sys_video #(
         .wr_pix     (gfx_wr_pix),
         .waddr      (gfx_waddr),
         .wdata      (gfx_wdata),
+        .wop        (gfx_wop),
         .ctrl_val   (gfx_ctrl_val),
         .pal_val    (gfx_pal_val),
         .status_val (gfx_status_val),
@@ -307,6 +309,7 @@ module sys_gfx (
     input  wire        wr_pix,
     input  wire [17:0] waddr,        // 帧缓冲字节地址, 低 17 位
     input  wire [31:0] wdata,
+    input  wire [2:0]  wop,          // 访存宽度: 000 字节, 001 半字, 010 字
     // 读回值, 组合输出, 由 sys_bus 选择
     output wire [31:0] ctrl_val,
     output wire [31:0] pal_val,
@@ -391,11 +394,22 @@ module sys_gfx (
     // 几个 8 位存储器并互相复制, 最后落成分布式 RAM (RAMD64E), 8 字节像素
     // 的 76800 字节一复制就把 7A100T 的 19000 个 LUTRAM 撑爆.
     wire [14:0] fb_waddr = clr_busy ? clr_idx : widx;
-    // 字节使能写要求数据出现在对应字节的位上, CPU 送来的是低 8 位,
-    // 所以四组都填同一个字节; 清屏时整字写 0
-    wire [31:0] fb_wdata = clr_busy ? 32'd0 : {4{wdata[7:0]}};
+
+    // 按 sb/sh/sw 选字节使能. CPU 的 wdata 已经按小端放在对应字节位上,
+    // 半字和字节要复制到所有被选中的 lane; 清屏时整字写 0.
+    localparam [2:0] W_BYTE = 3'b000,
+                     W_HALF = 3'b001,
+                     W_WORD = 3'b010;
+
+    wire [3:0] fb_lane_we = (wop == W_WORD) ? 4'b1111 :
+                            (wop == W_HALF) ? (waddr[1] ? 4'b1100 : 4'b0011) :
+                                              (4'b0001 << wlane);
+    wire [31:0] fb_lane_data = (wop == W_WORD) ? wdata :
+                               (wop == W_HALF) ? {2{wdata[15:0]}} :
+                                                 {4{wdata[7:0]}};
+    wire [31:0] fb_wdata = clr_busy ? 32'd0 : fb_lane_data;
     wire [3:0]  fb_we    = clr_busy ? 4'b1111
-                                    : (wr_pix ? (4'b0001 << wlane) : 4'b0000);
+                                    : (wr_pix ? fb_lane_we : 4'b0000);
 
     always @(posedge clk) begin
         if (fb_we[0])

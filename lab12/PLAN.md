@@ -4,25 +4,33 @@
 
 ## 实施状态
 
-基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。
+基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。2026-12-09 把 CPU 升级到 RV32IM，加入 M 模式 CSR、同步异常和机器外部中断，做出串口鼠标和图形打砖块；按用户要求只做本地仿真，不上板，以太网相关内容暂时跳过。
 
 | 项目 | 状态 |
 | :--- | :--- |
-| 硬件 `exp1_system/` 下 7 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、双通道 PWM 音频、定时器、数码管 |
-| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码 |
+| 硬件 `exp1_system/` 下 7 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、双通道 PWM 音频、定时器、数码管 |
+| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码、中断层和打砖块 |
+| CPU RV32IM | 已完成，单周期 `mul/mulh/mulhsu/mulhu`，32 拍迭代 `div/divu/rem/remu`，软件默认 `-march=rv32im -O2` |
+| CSR、trap、中断 | 已完成，`mstatus/mie/mtvec/mscratch/mepc/mcause/mtval/mip`，ecall/ebreak/非法指令/非对齐异常，`irq_ext` 机器外部中断 |
+| 中断控制器 | 已完成，`0x00D0_0000` 的 PEND/MASK/ACK，定时器、键盘、鼠标、串口四路 |
+| 串口鼠标 | 已完成，主机 `tools/serial_mouse.py` 发六字节包，硬件解析后写鼠标寄存器并产生中断 |
+| 打砖块 | 已完成，320×240 图形，鼠标和方向键控制挡板，空格发球，`breakout test` 为确定性物理自检 |
 | 硬件光标 | 已完成，寄存器存物理行，硬件减 `top_row` 换成屏幕行再比较 |
 | Tab、方向键、Home/End/Delete | 已完成，硬件送控制字节，软件在 `readline` 里实现行编辑 |
 | Ctrl 组合键 | 已完成，硬件送 `0x80` 加字母序号，软件实现行首、行尾、清屏、取消行、清空行 |
-| 命令集 | hello / time / fib / calc / mem / echo / led / sw / mines / gfx / beep / note / piano / music / vol / history / clear / help，开关和 LED 通过终端可用 |
+| 命令集 | hello / time / fib / calc / mem / echo / led / sw / mines / gfx / beep / note / piano / music / vol / irq / mouse / bench / breakout / history / clear / help，开关和 LED 通过终端可用 |
 | 小游戏 | `mines` 扫雷，9×9 / 10 雷，字符棋盘，方向键 + 回车 + F/R/Q，种子可复现 |
-| `sys_mmio_tb.v` 外设级仿真 | `TEST PASSED`，含 Tab 与 `E0` 扩展键的字节映射、串口 MMIO |
-| `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 167ms |
+| `sys_mmio_tb.v` 外设级仿真 | `TEST PASSED`，含 Tab 与 `E0` 扩展键的字节映射、串口 MMIO、PIC 与鼠标寄存器 |
+| `rv32im_tb.v` CPU 级仿真 | `TEST PASSED`，37 个乘除法结果，含负数、除零和 `INT_MIN / -1` |
+| `csr_tb.v` CPU 级仿真 | `TEST PASSED`，CSR 读写、ecall/ebreak、非法指令、非对齐访存、外部中断 |
+| `sys_game_tb.v` 全系统仿真 | `TEST PASSED`，串口鼠标、定时器中断、`breakout test`、真实游戏主循环的挡板移动和发球；约 127ms |
+| `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 70ms |
 | 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
 | 代码分层 | 除 `rv32ip.v` 外拆成 6 个 RTL 文件：顶层、总线、视频、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
 | 图形模式 | 已实现：320×240 8 位索引色、2 倍放大、256 项 RGB444 调色板、硬件清屏、字符层叠加；`gfx_tb` 与全系统 `sys_top_tb` 通过，2026-12-06 上板确认 |
 | 音频输出 | 已实现：双通道正弦波、48kHz 采样、8 位 PWM、开漏 `AUD_PWM`、包络；`beep`、`note`、`piano`、`music`、`vol` 命令；`audio_tb` 与全系统 `sys_top_tb` 通过，上板检查暂时搁置 |
 | 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过；音频上板检查暂时搁置 |
-| 扩展规划 | 已整理到 `EXTEND.md`；当前按用户指定顺序推进：串口控制台与加载器 → 图形 → 音频 → RV32IM/CSR → MDIO 自检 → RMII/ARP/ICMP/UDP |
+| 扩展规划 | 已整理到 `EXTEND.md`；用户指定的顺序是串口控制台与加载器 → 图形 → 音频 → RV32IM/中断 → 图形游戏，以太网暂时跳过 |
 
 构建清单、编译命令、内存映射、串口终端参数、加载器协议、音频命令与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节已补串口、图形与音频。扩展项按第 7 节顺延。
 
@@ -43,7 +51,7 @@ lab12/
 │   ├── 05_系统扩展指导.md
 │   ├── 06_lab12指导书要点.md
 │   └── assets/               图：ASCII 表、UART 接线、PWM 波形、参考 Block Design
-├── exp1_system/              工程：7 个 RTL 文件（含 rv32ip.v）、sw/、7 个 testbench、README
+├── exp1_system/              工程：7 个 RTL 文件（含 rv32ip.v）、sw/、10 个 testbench、README
 └── assets/                   报告用截图（仿真波形、综合图等）
 ```
 
@@ -155,8 +163,11 @@ lab12/exp1_system/
 ├── sine256.hex        256 点正弦表，tools/make_sine.py 生成
 ├── main.hex           指令存储器初始化文件，Makefile 生成
 ├── main_d.hex         数据存储器初始化文件，Makefile 生成
-├── sw/                软件工程，见第 4 节
+├── sw/                软件工程，见第 4 节；irq.c 是中断层，game.c 是打砖块
 ├── gfx_tb.v           图形层自检 testbench
+├── rv32im_tb.v        CPU 乘除法自检
+├── csr_tb.v           CPU CSR、异常与中断自检
+├── sys_game_tb.v      中断、串口鼠标与打砖块全系统自检
 ├── audio_tb.v         音频 PWM、音高、包络与静音自检
 ├── sys_mmio_tb.v      外设与总线的自检 testbench
 ├── uart_tb.v          串口收发与键映射
@@ -274,6 +285,32 @@ CPU 侧接口：
 - PWM：8 位计数器自由运行，载波 $100\text{MHz}/256=390.6\text{kHz}$，低电平占空比 $1-\text{mix}/256$。`AUD_PWM` 只驱动 0 或 z，板上上拉到模拟 3.3V；`AUD_SD` 恒为 1。
 - 软件在 `sw/audio.c`：`beep`、`note`、`piano`、`music`、`vol`。`music` 把 `音名[#]八度:毫秒` 的曲谱字符串解码成频率和时值，Ctrl+C 停止。复位默认音量 32，约为满量程的八分之一，避免第一次接耳机时超过正常交谈的响度；`vol` 不带参数显示当前值。
 
+### 3.9 CPU 升级到 RV32IM
+
+M 扩展的八条指令在 EX 阶段实现。`mul/mulh/mulhsu/mulhu` 用 64 位乘积组合完成，`mulh` 取有符号乘积的高 32 位，`mulhsu` 一个操作数有符号、另一个无符号，`mulhu` 两个都无符号。乘法和原有 ALU 一样单周期。
+
+`div/divu/rem/remu` 用恢复余数法迭代 32 拍。EX 阶段检测到除法指令后拉高 `div_wait`，阻塞 IF/ID/EX、给 EX/MEM 插气泡，除法器每拍左移一位并试减。除零时商为 `0xFFFFFFFF`、余数为被除数；`INT_MIN / -1` 时商为 `INT_MIN`、余数为 0，和 RISC-V 规范一致。除法期间不接受中断，也不判异常，避免用旧操作数下结论。
+
+软件默认 `-march=rv32im -O2`，不链接 `mul.c`。当前固件有 72 条 M 扩展指令，`main.hex` 约 6262 字。`Makefile` 保留 `RV32I=1` 开关，可以把 `ARCH` 换回 `rv32i` 并链上 `mul.c`，用于对比没有硬件乘除法的版本。
+
+### 3.10 CSR、异常与中断
+
+CPU 实现机器模式的 `mstatus`、`misa`、`mie`、`mtvec`、`mscratch`、`mepc`、`mcause`、`mtval`、`mip`。`mstatus` 只保留 MIE bit3 和 MPIE bit7，`mie` 只保留 MEIE bit11，`mip` 的 MEIP bit11 直接跟随 `irq_ext`。CSR 指令在 EX 阶段读旧值、写新值，写 CSR 的指令在 EX 时让 ID 停一拍，保证紧接着的 CSR 读能看到新值。
+
+同步异常在 EX 阶段判定：非法指令、`ecall`、`ebreak`、非对齐 load/store。中断在 ID 阶段接收，要求 `mstatus.MIE`、`mie.MEIE`、`irq_ext` 同时有效，且流水线没有阻塞、EX 没有正在解决的跳转、IF/ID 不是空泡。中断的 `mepc` 指向还没执行的那条指令，`mret` 不加 4；`ecall/ebreak` 在软件里把 `mepc` 加 4。
+
+中断控制器在 `sys_bus.v`，三个寄存器：`0x00D0_0000` PEND、`0x00D0_0004` MASK、`0x00D0_0008` ACK。PEND bit0 定时器、bit1 键盘 FIFO 非空、bit2 鼠标、bit3 串口。定时器和串口是粘滞位，写 ACK 清；键盘和鼠标是电平，弹出 FIFO、写 `MOUSE_ACK` 后自然撤销。`irq_ext = |(PEND & MASK)`。
+
+软件在 `sw/irq.c`。陷阱入口保存 x1、x3 到 x31 共 128 字节，把 `mcause/mepc/mtval` 传给 C 的 `trap_c`。中断处理里定时器只累加计数，键盘把硬件 64 项 FIFO 搬进 256 字节软件环形缓冲，鼠标读走累计位移和按键后应答。`getchar` 先取环形缓冲，空时才关中断查硬件 FIFO，所以命令行输入仍然逐字符正确。
+
+### 3.11 串口鼠标与打砖块
+
+J5 的 USB HOST 同时只能接一个 HID 设备，接鼠标就没了键盘，所以鼠标走 J6 的串口。主机脚本 `tools/serial_mouse.py` 从 `/dev/input/mice` 读相对位移，按 115200 发 `1B 5B 4D btn dx dy` 六字节包。`sys_serial.v` 里的 `uart_mouse` 只吞掉包头后的三个 payload，包头 `ESC [ M` 在键映射里本来就是一个被丢弃的完整序列，所以方向键 `ESC [ A` 不受影响。
+
+鼠标寄存器在 `0x0030_0010` 到 `0x0030_0020`：累计 `dx/dy` 是 16 位有符号并饱和，按键三位，状态 bit0 表示有待处理事件，写 `MOUSE_ACK` 清位移和状态、保留按键。鼠标事件同时送 PIC bit2。
+
+打砖块在 `sw/game.c`。320×240 图形，10×5 块砖，三条命，挡板在最下面。鼠标水平位移一比一映射到挡板，左右方向键每次移动 6 像素，空格或鼠标左键发球，`P` 暂停，`Q`/`Esc`/Ctrl+C 退出。画面每帧整屏重画，填充用 32 位 `sw` 一次写四个像素；帧率用 1ms 定时器中断对 16ms 一帧。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界。
+
 ## 4. 软件设计
 
 ### 4.1 工具链与编译
@@ -348,6 +385,12 @@ sw/
 | `void audio_piano(void)` | 键盘钢琴，13 键映射 C4 到 C5，上下键换八度 |
 | `void audio_music(u32 n)` | 解码曲谱字符串并逐音符播放，Ctrl+C 停止 |
 | `void audio_volume(u32 v)` | 设置音量 0 到 255 |
+| `void irq_init(void)` | 装 `mtvec`、开 PIC 定时器/键盘/鼠标、置 `mstatus.MIE` |
+| `u32 irq_ticks_get(void)` / `u32 irq_count_get(void)` | 定时器中断次数、中断总次数 |
+| `u32 irq_trap_count(void)` | 同步异常次数，正常为 0 |
+| `int mouse_read(int *dx, int *dy, u32 *btn)` | 取累计位移和按键，没有事件返回 0 |
+| `void game_breakout(void)` / `void game_breakout_test(void)` | 打砖块主循环、确定性物理自检 |
+| `u32 irq_lock(void)` / `void irq_unlock(u32)` | 关中断并保存原 MIE，成对使用 |
 
 `readline` 是命令行编辑的核心：
 
@@ -367,6 +410,10 @@ sw/
    - `time`：读毫秒计数，输出 `time: <秒> s`；
    - `fib n`：参数用十进制解析，迭代计算，`n > 46` 时输出 `fib: n too large, max 46`；
    - `beep [f] [ms]`、`note f`、`piano`、`music [n]`、`vol v`：音频命令，频率上限 20000Hz；
+   - `irq [n]`：打印定时器中断次数、中断总次数和同步异常次数，带 n 时等 n 个 tick 再打印一次；
+   - `mouse`：打印最近一次鼠标事件的 `dx/dy/btn`；
+   - `bench [n]`：整数乘加异或移位负载，打印耗时和每秒操作数；
+   - `breakout [test]`：图形打砖块，`test` 只跑物理自检；
    - `help`：输出命令列表；
    - 其它：输出 `Unknown Command`。
 4. 每条命令结束输出新的提示符 `> `。
@@ -422,12 +469,13 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 按兴趣选做，不影响基本验收：
 
 1. 串口控制台与加载器，见 3.7，已完成；
-2. 硬件乘除法，升级到 RV32IM；
-3. 定时器中断、键盘中断；
-4. 控制 LED、七段数码管；
+2. 硬件乘除法，升级到 RV32IM，已完成，见 3.9；
+3. 定时器中断、键盘中断，已完成，见 3.10；
+4. 控制 LED、七段数码管，已完成；
 5. 图形模式与绘图库，已完成，见 `EXTEND.md` 3.5；
 6. PWM 音频、键盘钢琴与曲谱播放，已完成，见 3.8 和 `EXTEND.md` 3.2；
-7. 移植 PA 的 AM、跑 benchmark。
+7. 串口鼠标与图形打砖块，已完成，见 3.11；
+8. 移植 PA 的 AM、跑 benchmark，未做。
 
 ## 6. 验证计划
 
@@ -435,7 +483,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 按 AGENTS.md 的要求，每个上板子实验都要有自检 testbench，只选代表性用例，不穷举。
 
-目前有七个 testbench，全部在 iverilog 下 `TEST PASSED`：
+目前有十个 testbench，全部在 iverilog 下 `TEST PASSED`：
 
 | testbench | 层次 | 覆盖 |
 | :--- | :--- | :--- |
@@ -444,7 +492,10 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 | `sys_mmio_tb.v` | 外设级 | 显存、起始行与光标、dmem 四种位宽、栈顶、LED 与开关、PS/2、FIFO 语义、串口 MMIO |
 | `gfx_tb.v` | 外设级 | 调色板读回、帧缓冲字节写、清屏引擎周期数、2 倍放大、字符叠加 |
 | `audio_tb.v` | 外设级 | 48kHz 采样数、A4 音高、包络上升与释放、PWM 载波与中点占空比、高阻静音 |
+| `rv32im_tb.v` | CPU 级 | 37 个乘除法结果，含负数、除零、`INT_MIN / -1` |
+| `csr_tb.v` | CPU 级 | CSR 读写与冒险、ecall/ebreak、非法指令、非对齐访存、外部中断入口 |
 | `sys_uart_tb.v` | 系统级 | 串口上的终端输出、`ESC L` 装载小程序、imem/dmem/`cpu_hold`/PC |
+| `sys_game_tb.v` | 全系统 | 串口鼠标包、定时器中断、`breakout test`、真实游戏主循环的挡板与发球 |
 | `sys_top_tb.v` | 全系统 | 真实 C 程序、PS/2 敲键、扫雷、`gfx test`、`note 523` 的音频 MMIO |
 
 **`sys_mmio_tb.v`（外设级，快）**
@@ -459,6 +510,19 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
   6. 定时器在 1ms 后加一。
 - 结束打印 `TEST PASSED` / `TEST FAILED`，`$finish`。
 
+**`rv32im_tb.v` 和 `csr_tb.v`（CPU 级，快）**
+
+- 只例化 `rv32ip`，用 `tb_cpu/` 下的汇编程序和 `$readmemh` 装入指令存储器。
+- `rv32im_tb` 把 37 个乘除法结果写到数据存储器后逐项比对，含负数、除零和 `INT_MIN / -1`。
+- `csr_tb` 检查 CSR 读写与读写冒险、ecall/ebreak、非法指令、非对齐访存；从 testbench 拉高 `irq_ext`，检查中断入口的 `mepc`、`mcause` 和 `mstatus.MIE/MPIE`。
+
+**`sys_game_tb.v`（全系统，慢）**
+
+- 装入真实的 `main.hex`，用 PS/2 敲命令、用 115200 时序发鼠标包。
+- 覆盖 `mouse` 命令、`breakout test`、`irq 3` 的 tick 增量。
+- 真正进入 `breakout`：右方向键和鼠标把挡板从 140 移到 146、186，空格发球后球向上运动，`Q` 退出后图形模式关闭。
+- 仿真约 127ms，内部超时保护 250ms。
+
 **`sys_top_tb.v`（全系统，慢）**
 
 - 例化完整 `sys_top`，装入 `sw/Makefile` 生成的真实 `main.hex`、`main_d.hex`，不另写测试汇编。
@@ -467,13 +531,13 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 - 光标检查两项：把光标寄存器里的物理行减去 `top_row` 与当前行比较；等 VGA 扫描到光标格时，`cursor_here` 必须为 1。第二项能抓到"物理行直接和扫描行比较"的错误，滚屏后物理行是 30，屏幕上没有第 30 行，光标就画不出来。
 - 第二阶段复位后单独测命令与 Ctrl 组合键，复位不会清数据段，历史命令要先 `history clear` 才能算准行号。
 - 第三阶段用 `mi` + Tab 补全进入 `mines 7`，按固定种子逐格比对棋盘，覆盖翻开、洪泛、插旗、踩雷、重开、退出。
-- 仿真时间约 167ms，Vivado 里不要用默认 1000ns，testbench 内部超时保护 300ms。
+- 仿真时间约 70ms，Vivado 里不要用默认 1000ns，testbench 内部超时保护 300ms。
 - 先在本机用 iverilog 做语法和行为预检：
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "RTL='sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v'; \
+  bash -lc "RTL='sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v'; \
             iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && \
             vvp /tmp/sim.out"
 ```
@@ -518,6 +582,12 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | `note 523` / `note 0` | 持续音开始和停止，停止后没有残留噪声 |
 | `piano` | A W S E D F T G Y H U J K 发出 C4 到 C5，上下键换八度，Q 退出 |
 | `music 1` | 小星星旋律完整，Ctrl+C 能立即停止 |
+| `irq 5` | 两行 `ticks` 至少相差 5，`trap` 保持 0 |
+| `mouse` + 主机鼠标 | 打印的 `dx/dy/btn` 与移动方向、按键一致，鼠标包不出现在命令行 |
+| `bench 200000` | 打印操作数、毫秒数和每秒操作数，`sum` 每次相同 |
+| `breakout` | 图形模式进入，鼠标和方向键都能移动挡板，空格发球，打砖、掉命、`GAME OVER`/`YOU WIN`、`Q` 退出都正常 |
+| `breakout test` | 打印 `GAME TEST PASSED` |
+| 中断稳定性 | 连续玩几分钟不丢键、不死机，`irq` 的 `trap` 仍为 0 |
 | 长时间运行 | 不花屏、不死机 |
 
 ### 6.3 常见故障定位
@@ -552,10 +622,11 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | :--- | :--- | :--- | :--- | :--- |
 | P0 | 串口控制台 + 串口加载器 | 1–2 天 | 低 | 一根 USB 线就能输入输出；改软件不用重新综合 |
 | P0 | PWM 音频、键盘钢琴、音乐 | 1 天 | 低 | 已完成，新增 3.5mm 音频输出，`refs/02` |
-| P1 | 以太网 MDIO 自检、ping、UDP | 4–8 天 | 高 | 新增 RJ-45；先过 MDIO 自检，失败就停 |
-| P1 | RV32IM + `-O2` + `bench` | 1–2 天 | 低 | 乘法单周期，除法多周期阻塞；报告有性能数据 |
-| P1 | 图形模式、绘图库、演示 | 3–5 天 | 中 | 320×240×8bpp 显存 76.8KB，字符层叠加 |
-| P1 | CSR、trap、中断 | 2–3 天 | 中 | 定时器、键盘、UART 中断，简单调度 |
+| P1 | 以太网 MDIO 自检、ping、UDP | 4–8 天 | 高 | 本轮按用户要求跳过，保留方案 |
+| P1 | RV32IM + `-O2` + `bench` | 1–2 天 | 低 | 已完成；乘法单周期，除法 32 拍阻塞 |
+| P1 | 图形模式、绘图库、演示 | 3–5 天 | 中 | 已完成；320×240×8bpp 显存 76.8KB，字符层叠加 |
+| P1 | CSR、trap、中断 | 2–3 天 | 中 | 已完成；PIC 四路，定时器/键盘/鼠标中断 |
+| P1 | 串口鼠标、图形游戏 | 1–2 天 | 中 | 已完成；六字节鼠标包，打砖块键鼠可玩 |
 | P2 | QSPI 资源读取 | 3–5 天 | 中高 | 唯一非易失存储，避开比特流区域 |
 | P3 | DDR2、Cache、AM 移植 | 数周 | 高 | 进阶扩展路线，不建议短期做 |
 
@@ -565,9 +636,9 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 1. 串口控制台和加载器，解决输入输出和迭代效率，已完成。
 2. 音频，`beep`、`note`、`piano`、`music`，已完成。
-3. 以太网阶段 0：50MHz、复位、MDIO 读 PHY ID 和 link；失败就转路线 B1。
-4. 以太网阶段 1–2：RMII、ARP、ICMP ping，顺利的话加 UDP。
-5. RV32IM 和 `-O2`，用 `bench` 量化提升；以太网提前完成时换成 CSR 或图形。
+3. RV32IM、CSR/中断、串口鼠标和打砖块，已完成，本地仿真通过。
+4. 以太网按用户要求暂时跳过，保留 `EXTEND.md` 3.6 的方案。
+5. 后续可做 `bench` 的 RV32I/RV32IM 对比表、QSPI 和 AM 移植。
 
 路线 B1 是以太网不通时的系统线：串口 → RV32IM → CSR/中断 → 图形，音频已完成。路线 B2 是演示优先：串口 → 音频 → 图形 → RV32IM → CSR/中断，音频和图形都已完成。`labextend.pdf` 里的 AM、xv6、DDR2、Cache 等进阶内容保留为长期路线，不在本次短期扩展里启动。
 
@@ -617,7 +688,11 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | 终端命令 | hello、time、fib、calc、mem、echo、led、sw、mines、history、clear、help |
 | 扫雷 | 字符棋盘，LCG 种子，首翻 3×3 无雷，帧号写数码管供 testbench 同步 |
 | 有符号除法 | `mul.c` 补 `__divsi3`、`__modsi3`，`calc` 的负数运算才能链接 |
-| 工具链 | `riscv32:12` 容器，`riscv64-linux-gnu-gcc` 加 RV32 参数 |
+| 工具链 | `riscv32:12` 容器，`riscv64-linux-gnu-gcc` 加 `-march=rv32im -O2` |
+| 中断控制器 | 独立 PIC，PEND/MASK/ACK 在 `0x00D0_0000`，CPU 只有一条 `irq_ext` |
+| 鼠标 | 串口六字节包 `1B 5B 4D btn dx dy`，寄存器在 `0x0030_0010` 到 `0x0030_0020` |
+| 打砖块 | 320×240 图形，鼠标/方向键控制，`breakout test` 做确定性物理自检 |
+| 帧缓冲写口 | 按 `dmemop` 支持 `sb/sh/sw`，游戏用 32 位写整屏填充 |
 
 仍未做、留作后续的项目：
 

@@ -1,10 +1,11 @@
 `timescale 1ns / 1ps
 
 // ----------------------------------------------------------------------
-// 串口: 收发、字节到键盘控制码、硬件加载器
+// 串口: 收发、字节到键盘控制码、串口鼠标、硬件加载器
 //
 // 115200 8N1, 接 J6 USB-UART. 接收字节一方面给软件读状态, 一方面经
 // uart_keymap 转成键盘字节并入键盘 FIFO; 写口进 4096 字节发送 FIFO.
+// 串口鼠标的六字节包由 uart_mouse 单独解析, 不进入键盘 FIFO.
 // 加载器一直监听原始串口, 收到 ESC L 就复位 CPU 并接管存储器写端口.
 //
 // 全部逻辑在 25MHz 的 cpu_clk 上: 位周期 25MHz/115200 = 217.01 个时钟,
@@ -28,6 +29,11 @@ module sys_serial (
     input  wire        key_enable,
     output wire        key_push,
     output wire [7:0]  key_ch,
+    // 串口鼠标 (xterm 的 1B 5B 4D btn dx dy 六字节包)
+    output wire        mouse_event,
+    output wire [2:0]  mouse_btn,
+    output wire signed [8:0] mouse_dx,
+    output wire signed [8:0] mouse_dy,
     // 硬件加载器
     output wire        cpu_hold,
     output wire        kbd_flush,
@@ -41,6 +47,7 @@ module sys_serial (
     wire        ld_tx_push;
     wire [7:0]  ld_tx_data;
     wire        ld_tx_flush;
+    wire        mouse_swallow;
 
     uart_rx u_uart_rx (
         .clk         (clk),
@@ -63,13 +70,28 @@ module sys_serial (
 
     assign tx_pin = uart_tx_line;
 
+    // 鼠标包里的 payload 字节不能进键盘 FIFO (1B 5B 4D 这三个前缀可以
+    // 照常送进去: ESC [ M 在键映射里本来就是一个被丢弃的完整序列)
+    uart_mouse u_mouse (
+        .clk      (clk),
+        .reset    (reset),
+        .enable   (~cpu_hold),
+        .rx_data  (rx_data),
+        .rx_valid (rx_valid),
+        .swallow  (mouse_swallow),
+        .evt      (mouse_event),
+        .btn      (mouse_btn),
+        .dx       (mouse_dx),
+        .dy       (mouse_dy)
+    );
+
     // 加载器占着 CPU 时不把串口字节并入键盘
     uart_keymap u_keymap (
         .clk      (clk),
         .reset    (reset),
         .enable   (key_enable & ~cpu_hold),
         .rx_data  (rx_data),
-        .rx_valid (rx_valid),
+        .rx_valid (rx_valid & ~mouse_swallow),
         .push     (key_push),
         .ch       (key_ch)
     );
@@ -426,6 +448,116 @@ module uart_keymap (
             end
 
             default: st <= K_NORM;
+            endcase
+        end
+    end
+
+endmodule
+
+
+// ----------------------------------------------------------------------
+// 串口鼠标: xterm 在鼠标上报模式下发送六字节包
+//
+//   1B 5B 4D btn dx dy
+//
+// btn 的 bit0/bit1/bit2 是左/右/中键, dx/dy 是二进制补码的一字节位移.
+//
+// 只有确认了 1B 5B 4D 这个前缀才开始吞字节, 所以 ESC [ A 这类方向键序列
+// 完全不受影响. 前缀三个字节照常送进 uart_keymap: ESC [ M 在键映射里本来
+// 就是"不认识的转义序列", 不产生字符, 但能把状态机带回正常态. 真正要挡住
+// 的是后面三个 payload 字节, swallow 在这一拍组合地给出, 键映射看不到它们.
+//
+// 加载器占用 CPU (cpu_hold) 期间状态机保持在空闲, 鼠标包被丢弃且不产生
+// 事件, 避免鼠标字节把加载器的十六进制解析搞乱.
+// ----------------------------------------------------------------------
+module uart_mouse (
+    input  wire       clk,
+    input  wire       reset,
+    input  wire       enable,
+    input  wire [7:0] rx_data,
+    input  wire       rx_valid,
+    output wire       swallow,     // 本拍的字节是鼠标包 payload
+    output reg        evt,         // 第 6 个字节到达, 单周期脉冲
+    output reg  [2:0] btn,
+    output reg signed [8:0] dx,
+    output reg signed [8:0] dy
+);
+
+    localparam [1:0] M_IDLE = 2'd0,
+                     M_ESC  = 2'd1,
+                     M_CSI  = 2'd2,
+                     M_PAY  = 2'd3;
+
+    reg [1:0] st;
+    reg [1:0] pay_cnt;
+    reg [7:0] btn_b;
+    reg [7:0] dx_b;
+    reg [7:0] dy_b;
+
+    // payload 字节要和 rx_valid 同一拍屏蔽, 所以用组合输出
+    assign swallow = (st == M_PAY);
+
+    initial begin
+        st      = M_IDLE;
+        pay_cnt = 2'd0;
+        btn_b   = 8'd0;
+        dx_b    = 8'd0;
+        dy_b    = 8'd0;
+        evt     = 1'b0;
+        btn     = 3'd0;
+        dx      = 9'sd0;
+        dy      = 9'sd0;
+    end
+
+    always @(posedge clk) begin
+        evt   <= 1'b0;
+        if (reset || !enable) begin
+            st      <= M_IDLE;
+            pay_cnt <= 2'd0;
+            btn_b   <= 8'd0;
+            dx_b    <= 8'd0;
+            dy_b    <= 8'd0;
+        end else if (rx_valid) begin
+            case (st)
+                M_IDLE: begin
+                    if (rx_data == 8'h1B)
+                        st <= M_ESC;
+                    else
+                        st <= M_IDLE;
+                end
+                M_ESC: begin
+                    if (rx_data == 8'h5B)
+                        st <= M_CSI;
+                    else
+                        st <= M_IDLE;
+                end
+                M_CSI: begin
+                    if (rx_data == 8'h4D) begin
+                        st      <= M_PAY;
+                        pay_cnt <= 2'd0;
+                    end else begin
+                        st <= M_IDLE;
+                    end
+                end
+                M_PAY: begin
+                    case (pay_cnt)
+                        2'd0: btn_b <= rx_data;
+                        2'd1: dx_b  <= rx_data;
+                        default: dy_b <= rx_data;
+                    endcase
+                    if (pay_cnt == 2'd2) begin
+                        // 第 6 个字节: 本拍就把按键和位移送出去
+                        st      <= M_IDLE;
+                        pay_cnt <= 2'd0;
+                        evt     <= 1'b1;
+                        btn     <= btn_b[2:0];
+                        dx      <= {dx_b[7], dx_b};
+                        dy      <= {rx_data[7], rx_data};
+                    end else begin
+                        pay_cnt <= pay_cnt + 2'd1;
+                    end
+                end
+                default: st <= M_IDLE;
             endcase
         end
     end

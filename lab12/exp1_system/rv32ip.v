@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// rv32ip.v : RV32I 五段流水线 CPU
+// rv32ip.v : RV32IM 五段流水线 CPU, 带机器模式 CSR、异常与中断
 //
 // 流水段: IF -> ID -> EX -> MEM -> WB, 段寄存器 IF/ID, ID/EX, EX/MEM, MEM/WB
 //
@@ -14,13 +14,30 @@
 //             WB->EX、MEM->EX 两级前转, MEM 的优先级高
 //             Load-use 冒险阻塞一个周期: stallIF/stallID/stallEX 有效, flushEX 插气泡
 //   控制冒险  跳转统一在 EX 阶段确定, 冲刷 IF/ID 与 ID/EX 中的两条错误指令
+//   CSR 冒险  写 CSRRW/CSRRS/CSRRC 的指令在 EX 时, 后面的指令多停一拍,
+//             这样紧接着的 CSR 读在 EX 看到的是已经写好的新值
+//   除法冒险  div/rem 在 EX 用逐位迭代除法器, 32 拍内阻塞 IF/ID/EX 并插气泡
 //
-// 全零指令 (flush 后段寄存器的内容) 在译码时落到 default 分支,
-// 所有控制信号取默认值, 等价于 NOP.
+// M 扩展: OP_REG 且 funct7=0000001, funct3 依次是 mul/mulh/mulhsu/mulhu/
+//         div/divu/rem/remu. 乘法是组合逻辑, 除法器每拍产生一位商.
+//
+// 机器模式 CSR: mstatus(0x300) misa(0x301) mie(0x304) mtvec(0x305)
+//               mscratch(0x340) mepc(0x341) mcause(0x342) mtval(0x343) mip(0x344)
+//   未实现的 CSR 地址当作非法指令. misa 和 mip 只读.
+//
+// 异常在 EX 阶段判定, 优先级高于跳转: 非法指令(2)、ecall(11)、ebreak(3)、
+// 非对齐读(4)、非对齐写(6). 外部中断 irq_ext 是电平信号, 在 ID 处切断,
+// 只有 mstatus.MIE 和 mie.MEIE 都置位且没有阻塞时才响应, 原因码 0x8000000B.
+// mepc 指向被打断的指令, mret 之后重新执行它.
+//
+// 全零指令 (flush 后段寄存器的内容) 在译码时显式当作空操作;
+// 其它未定义或编码非法的指令一律产生非法指令异常, 不再静默当空操作.
 
 module rv32ip(
     input  wire        clock,
     input  wire        reset,
+    // 机器外部中断, 电平有效
+    input  wire        irq_ext,
     // 指令存储器接口
     output wire [31:0] imemaddr,
     input  wire [31:0] imemdataout,
@@ -48,7 +65,8 @@ module rv32ip(
                      OP_LOAD   = 7'b0000011,
                      OP_STORE  = 7'b0100011,
                      OP_IMM    = 7'b0010011,
-                     OP_REG    = 7'b0110011;
+                     OP_REG    = 7'b0110011,
+                     OP_SYSTEM = 7'b1110011;
 
     // funct3 (instr[14:12]): 同一数值在不同指令类型下含义不同, 按助记符命名
     localparam [2:0] F3_ADDI  = 3'b000,   // I 型立即数运算
@@ -56,7 +74,7 @@ module rv32ip(
                      F3_SLTI  = 3'b010,
                      F3_SLTIU = 3'b011,
                      F3_XORI  = 3'b100,
-                     F3_SRLI  = 3'b101,   // srai 同编码, 由 func7_5 区分
+                     F3_SRLI  = 3'b101,   // srai 同编码, 由 funct7 区分
                      F3_ORI   = 3'b110,
                      F3_ANDI  = 3'b111,
                      F3_ADD   = 3'b000,   // R 型寄存器运算
@@ -73,6 +91,14 @@ module rv32ip(
                      F3_BGE   = 3'b101,
                      F3_BLTU  = 3'b110,
                      F3_BGEU  = 3'b111;
+
+    // CSR 指令的 funct3
+    localparam [2:0] F3_CSRRW  = 3'b001,
+                     F3_CSRRS  = 3'b010,
+                     F3_CSRRC  = 3'b011,
+                     F3_CSRRWI = 3'b101,
+                     F3_CSRRSI = 3'b110,
+                     F3_CSRRCI = 3'b111;
 
     // 立即数类型
     localparam [2:0] EXT_I = 3'd0,        // I 型: addi/lw/jalr
@@ -114,7 +140,37 @@ module rv32ip(
                      BR_GE   = 3'b111;     // bge/bgeu
 
     // 访存宽度, 编码与 load/store 的 funct3 相同
-    localparam [2:0] MEM_WORD = 3'b010;
+    localparam [2:0] MEM_BYTE = 3'b000,
+                     MEM_HALF = 3'b001,
+                     MEM_WORD = 3'b010;
+
+    // M 扩展运算 (id_mop/EX_mop 的取值)
+    localparam [2:0] M_MUL    = 3'd0,
+                     M_MULH   = 3'd1,
+                     M_MULHSU = 3'd2,
+                     M_MULHU  = 3'd3,
+                     M_DIV    = 3'd4,
+                     M_DIVU   = 3'd5,
+                     M_REM    = 3'd6,
+                     M_REMU   = 3'd7;
+
+    // CSR 地址
+    localparam [11:0] CSR_MSTATUS  = 12'h300,
+                      CSR_MISA     = 12'h301,
+                      CSR_MIE      = 12'h304,
+                      CSR_MTVEC    = 12'h305,
+                      CSR_MSCRATCH = 12'h340,
+                      CSR_MEPC     = 12'h341,
+                      CSR_MCAUSE   = 12'h342,
+                      CSR_MTVAL    = 12'h343,
+                      CSR_MIP      = 12'h344;
+
+    // 异常原因码
+    localparam [3:0] CAUSE_ILLEGAL = 4'd2,
+                     CAUSE_EBREAK  = 4'd3,
+                     CAUSE_LOAD    = 4'd4,
+                     CAUSE_STORE   = 4'd6,
+                     CAUSE_ECALL   = 4'd11;
 
     // ------------------------------------------------------------------
     // 流水段寄存器
@@ -126,6 +182,7 @@ module rv32ip(
 
     // ID/EX: ID 阶段交给 EX 阶段的全部数据和向后传递的控制信号
     reg [31:0] EX_pc;        // 本指令的 PC, auipc/jal/jalr 和分支目标要用
+    reg [31:0] EX_instr;     // 完整指令, 非法指令异常的 mtval 要用
     reg [31:0] EX_imm;
     reg [31:0] EX_rs1data;
     reg [31:0] EX_rs2data;
@@ -140,6 +197,15 @@ module rv32ip(
     reg [2:0]  EX_memop;
     reg        EX_regwr;
     reg        EX_memtoreg;
+    reg        EX_is_m;      // M 扩展运算
+    reg [2:0]  EX_mop;
+    reg        EX_is_csr;    // CSR 读改写指令
+    reg [2:0]  EX_csr_f3;
+    reg [11:0] EX_csr_addr;
+    reg        EX_mret;
+    reg        EX_ecall;
+    reg        EX_ebreak;
+    reg        EX_illegal;
 
     // EX/MEM: MEM 阶段使用的数据和信号
     reg [31:0] MEM_alu_result;
@@ -157,11 +223,32 @@ module rv32ip(
     reg        WB_regwr;
     reg        WB_memtoreg;
 
+    // 机器模式 CSR
+    reg [31:0] csr_mstatus;
+    reg [31:0] csr_mie;
+    reg [31:0] csr_mtvec;
+    reg [31:0] csr_mscratch;
+    reg [31:0] csr_mepc;
+    reg [31:0] csr_mcause;
+    reg [31:0] csr_mtval;
+
+    // 迭代除法器
+    reg        div_busy;
+    reg [5:0]  div_cnt;
+    reg [31:0] div_quo;
+    reg [32:0] div_rem;
+    reg [31:0] div_divisor;
+    reg        div_quo_neg;      // 商要取负 (被除数和除数异号)
+    reg        div_rem_neg;      // 余数要取负 (被除数为负)
+    reg        div_byzero;
+    reg [31:0] div_dividend;
+
     // 仿真初值, 保证复位前所有信号有确定值
     initial begin
         IF_ID_pc       = 32'b0;
         IF_ID_instr    = 32'b0;
         EX_pc          = 32'b0;
+        EX_instr       = 32'b0;
         EX_imm         = 32'b0;
         EX_rs1data     = 32'b0;
         EX_rs2data     = 32'b0;
@@ -176,6 +263,15 @@ module rv32ip(
         EX_memop       = MEM_WORD;
         EX_regwr       = 1'b0;
         EX_memtoreg    = 1'b0;
+        EX_is_m        = 1'b0;
+        EX_mop         = M_MUL;
+        EX_is_csr      = 1'b0;
+        EX_csr_f3      = 3'b0;
+        EX_csr_addr    = 12'b0;
+        EX_mret        = 1'b0;
+        EX_ecall       = 1'b0;
+        EX_ebreak      = 1'b0;
+        EX_illegal     = 1'b0;
         MEM_alu_result = 32'b0;
         MEM_rs2data    = 32'b0;
         MEM_rd         = 5'b0;
@@ -188,6 +284,22 @@ module rv32ip(
         WB_rd          = 5'b0;
         WB_regwr       = 1'b0;
         WB_memtoreg    = 1'b0;
+        csr_mstatus    = 32'b0;
+        csr_mie        = 32'b0;
+        csr_mtvec      = 32'b0;
+        csr_mscratch   = 32'b0;
+        csr_mepc       = 32'b0;
+        csr_mcause     = 32'b0;
+        csr_mtval      = 32'b0;
+        div_busy       = 1'b0;
+        div_cnt        = 6'd0;
+        div_quo        = 32'b0;
+        div_rem        = 33'b0;
+        div_divisor    = 32'b0;
+        div_quo_neg    = 1'b0;
+        div_rem_neg    = 1'b0;
+        div_byzero     = 1'b0;
+        div_dividend   = 32'b0;
     end
 
     // ------------------------------------------------------------------
@@ -213,7 +325,7 @@ module rv32ip(
     wire [4:0]  rs2     = instr[24:20];
     wire [4:0]  rd      = instr[11:7];
     wire [2:0]  func3   = instr[14:12];
-    wire        func7_5 = instr[30];
+    wire [6:0]  func7   = instr[31:25];
 
     // 立即数生成 (所有立即数均符号扩展到 32 位, 符号位恒为 instr[31])
     wire [31:0] immI = {{20{instr[31]}}, instr[31:20]};
@@ -221,6 +333,18 @@ module rv32ip(
     wire [31:0] immS = {{20{instr[31]}}, instr[31:25], instr[11:7]};
     wire [31:0] immB = {{20{instr[31]}}, instr[7], instr[30:25], instr[11:8], 1'b0};
     wire [31:0] immJ = {{12{instr[31]}}, instr[19:12], instr[20], instr[30:21], 1'b0};
+
+    // 支持读写的 CSR 地址 (其余地址按非法指令处理)
+    function csr_supported;
+        input [11:0] a;
+        begin
+            case (a)
+                CSR_MSTATUS, CSR_MISA, CSR_MIE, CSR_MTVEC, CSR_MSCRATCH,
+                CSR_MEPC, CSR_MCAUSE, CSR_MTVAL, CSR_MIP: csr_supported = 1'b1;
+                default: csr_supported = 1'b0;
+            endcase
+        end
+    endfunction
 
     reg  [2:0]  id_extop;    // 立即数类型, 取值 EXT_*
     reg         id_regwr;    // 寄存器堆写使能
@@ -231,9 +355,18 @@ module rv32ip(
     reg         id_memtoreg; // 0: ALU 结果, 1: 数据存储器输出
     reg         id_memwr;    // 数据存储器写使能
     reg  [2:0]  id_memop;    // 访存宽度, 取值 MEM_*
+    reg         id_is_m;     // M 扩展运算
+    reg  [2:0]  id_mop;      // M 扩展运算类型, 取值 M_*
+    reg         id_is_csr;   // CSR 读改写指令
+    reg  [2:0]  id_csr_f3;
+    reg  [11:0] id_csr_addr;
+    reg         id_mret;
+    reg         id_ecall;
+    reg         id_ebreak;
+    reg         id_illegal;
 
     always @(*) begin
-        // 默认值: 未定义指令 (含全零指令) 一律按空操作处理, 避免推断出锁存器
+        // 默认值: 全零指令按空操作处理, 避免推断出锁存器
         id_extop    = EXT_I;
         id_regwr    = 1'b0;
         id_aluasrc  = ALU_A_RS1;
@@ -243,103 +376,181 @@ module rv32ip(
         id_memtoreg = 1'b0;
         id_memwr    = 1'b0;
         id_memop    = MEM_WORD;
+        id_is_m     = 1'b0;
+        id_mop      = M_MUL;
+        id_is_csr   = 1'b0;
+        id_csr_f3   = 3'b000;
+        id_csr_addr = 12'b000;
+        id_mret     = 1'b0;
+        id_ecall    = 1'b0;
+        id_ebreak   = 1'b0;
+        id_illegal  = 1'b0;
 
-        case (op)
-            OP_LUI: begin
-                id_extop    = EXT_U;
-                id_regwr    = 1'b1;
-                id_alubsrc  = ALU_B_IMM;
-                id_aluctr   = ALU_LUI;          // 直接输出 B
-            end
+        if (instr == 32'b0) begin
+            // 冲刷后段寄存器里的全零指令: 显式空操作, 不报非法指令
+        end else begin
+            case (op)
+                OP_LUI: begin
+                    id_extop    = EXT_U;
+                    id_regwr    = 1'b1;
+                    id_alubsrc  = ALU_B_IMM;
+                    id_aluctr   = ALU_LUI;          // 直接输出 B
+                end
 
-            OP_AUIPC: begin
-                id_extop    = EXT_U;
-                id_regwr    = 1'b1;
-                id_aluasrc  = ALU_A_PC;
-                id_alubsrc  = ALU_B_IMM;
-                id_aluctr   = ALU_ADD;          // PC + 立即数
-            end
+                OP_AUIPC: begin
+                    id_extop    = EXT_U;
+                    id_regwr    = 1'b1;
+                    id_aluasrc  = ALU_A_PC;
+                    id_alubsrc  = ALU_B_IMM;
+                    id_aluctr   = ALU_ADD;          // PC + 立即数
+                end
 
-            OP_IMM: begin
-                id_extop    = EXT_I;
-                id_regwr    = 1'b1;
-                id_alubsrc  = ALU_B_IMM;
-                case (func3)
-                    F3_ADDI:  id_aluctr = ALU_ADD;
-                    F3_SLTI:  id_aluctr = ALU_SLT;
-                    F3_SLTIU: id_aluctr = ALU_SLTU;
-                    F3_XORI:  id_aluctr = ALU_XOR;
-                    F3_ORI:   id_aluctr = ALU_OR;
-                    F3_ANDI:  id_aluctr = ALU_AND;
-                    F3_SLLI:  id_aluctr = ALU_SLL;
-                    F3_SRLI:  id_aluctr = func7_5 ? ALU_SRA : ALU_SRL;
-                    default:  id_aluctr = ALU_ADD;
-                endcase
-            end
+                OP_IMM: begin
+                    id_extop    = EXT_I;
+                    id_regwr    = 1'b1;
+                    id_alubsrc  = ALU_B_IMM;
+                    case (func3)
+                        F3_ADDI:  id_aluctr = ALU_ADD;
+                        F3_SLTI:  id_aluctr = ALU_SLT;
+                        F3_SLTIU: id_aluctr = ALU_SLTU;
+                        F3_XORI:  id_aluctr = ALU_XOR;
+                        F3_ORI:   id_aluctr = ALU_OR;
+                        F3_ANDI:  id_aluctr = ALU_AND;
+                        F3_SLLI: begin
+                            // 移位量是 instr[24:20], instr[31:25] 必须是 0
+                            if (func7 == 7'b0000000)
+                                id_aluctr = ALU_SLL;
+                            else
+                                id_illegal = 1'b1;
+                        end
+                        F3_SRLI: begin
+                            if (func7 == 7'b0000000)
+                                id_aluctr = ALU_SRL;
+                            else if (func7 == 7'b0100000)
+                                id_aluctr = ALU_SRA;
+                            else
+                                id_illegal = 1'b1;
+                        end
+                        default:  id_illegal = 1'b1;
+                    endcase
+                end
 
-            OP_REG: begin
-                id_regwr    = 1'b1;
-                id_alubsrc  = ALU_B_RS2;
-                case (func3)
-                    F3_ADD:  id_aluctr = func7_5 ? ALU_SUB : ALU_ADD;
-                    F3_SLL:  id_aluctr = ALU_SLL;
-                    F3_SLT:  id_aluctr = ALU_SLT;
-                    F3_SLTU: id_aluctr = ALU_SLTU;
-                    F3_XOR:  id_aluctr = ALU_XOR;
-                    F3_SRL:  id_aluctr = func7_5 ? ALU_SRA : ALU_SRL;
-                    F3_OR:   id_aluctr = ALU_OR;
-                    F3_AND:  id_aluctr = ALU_AND;
-                    default: id_aluctr = ALU_ADD;
-                endcase
-            end
+                OP_REG: begin
+                    id_regwr    = 1'b1;
+                    id_alubsrc  = ALU_B_RS2;
+                    case (func7)
+                        7'b0000000: begin
+                            case (func3)
+                                F3_ADD:  id_aluctr = ALU_ADD;
+                                F3_SLL:  id_aluctr = ALU_SLL;
+                                F3_SLT:  id_aluctr = ALU_SLT;
+                                F3_SLTU: id_aluctr = ALU_SLTU;
+                                F3_XOR:  id_aluctr = ALU_XOR;
+                                F3_SRL:  id_aluctr = ALU_SRL;
+                                F3_OR:   id_aluctr = ALU_OR;
+                                F3_AND:  id_aluctr = ALU_AND;
+                                default: id_illegal = 1'b1;
+                            endcase
+                        end
+                        7'b0100000: begin
+                            case (func3)
+                                F3_ADD:  id_aluctr = ALU_SUB;
+                                F3_SRL:  id_aluctr = ALU_SRA;
+                                default: id_illegal = 1'b1;
+                            endcase
+                        end
+                        7'b0000001: begin
+                            // M 扩展, funct3 八种编码全部合法
+                            id_is_m = 1'b1;
+                            id_mop  = func3;
+                        end
+                        default: id_illegal = 1'b1;
+                    endcase
+                end
 
-            OP_JAL: begin
-                id_extop    = EXT_J;
-                id_regwr    = 1'b1;
-                id_aluasrc  = ALU_A_PC;
-                id_alubsrc  = ALU_B_FOUR;
-                id_aluctr   = ALU_ADD;          // 返回地址 PC+4
-                id_branch   = BR_JAL;
-            end
-            OP_JALR: begin
-                id_extop    = EXT_I;
-                id_regwr    = 1'b1;
-                id_aluasrc  = ALU_A_PC;
-                id_alubsrc  = ALU_B_FOUR;
-                id_aluctr   = ALU_ADD;          // 返回地址 PC+4
-                id_branch   = BR_JALR;
-            end
+                OP_JAL: begin
+                    id_extop    = EXT_J;
+                    id_regwr    = 1'b1;
+                    id_aluasrc  = ALU_A_PC;
+                    id_alubsrc  = ALU_B_FOUR;
+                    id_aluctr   = ALU_ADD;          // 返回地址 PC+4
+                    id_branch   = BR_JAL;
+                end
+                OP_JALR: begin
+                    id_extop    = EXT_I;
+                    id_regwr    = 1'b1;
+                    id_aluasrc  = ALU_A_PC;
+                    id_alubsrc  = ALU_B_FOUR;
+                    id_aluctr   = ALU_ADD;          // 返回地址 PC+4
+                    id_branch   = BR_JALR;
+                    if (func3 != 3'b000)
+                        id_illegal = 1'b1;
+                end
 
-            OP_BRANCH: begin
-                id_extop    = EXT_B;
-                id_alubsrc  = ALU_B_RS2;
-                case (func3)
-                    F3_BEQ:  begin id_aluctr = ALU_SLT;  id_branch = BR_BEQ; end
-                    F3_BNE:  begin id_aluctr = ALU_SLT;  id_branch = BR_BNE; end
-                    F3_BLT:  begin id_aluctr = ALU_SLT;  id_branch = BR_LT;  end
-                    F3_BGE:  begin id_aluctr = ALU_SLT;  id_branch = BR_GE;  end
-                    F3_BLTU: begin id_aluctr = ALU_SLTU; id_branch = BR_LT;  end
-                    F3_BGEU: begin id_aluctr = ALU_SLTU; id_branch = BR_GE;  end
-                    default: id_branch = BR_NONE;
-                endcase
-            end
+                OP_BRANCH: begin
+                    id_extop    = EXT_B;
+                    id_alubsrc  = ALU_B_RS2;
+                    case (func3)
+                        F3_BEQ:  begin id_aluctr = ALU_SLT;  id_branch = BR_BEQ; end
+                        F3_BNE:  begin id_aluctr = ALU_SLT;  id_branch = BR_BNE; end
+                        F3_BLT:  begin id_aluctr = ALU_SLT;  id_branch = BR_LT;  end
+                        F3_BGE:  begin id_aluctr = ALU_SLT;  id_branch = BR_GE;  end
+                        F3_BLTU: begin id_aluctr = ALU_SLTU; id_branch = BR_LT;  end
+                        F3_BGEU: begin id_aluctr = ALU_SLTU; id_branch = BR_GE;  end
+                        default: id_illegal = 1'b1;
+                    endcase
+                end
 
-            OP_LOAD: begin
-                id_extop    = EXT_I;
-                id_regwr    = 1'b1;
-                id_alubsrc  = ALU_B_IMM;
-                id_memtoreg = 1'b1;
-                id_memop    = func3;
-            end
-            OP_STORE: begin
-                id_extop    = EXT_S;
-                id_alubsrc  = ALU_B_IMM;
-                id_memwr    = 1'b1;
-                id_memop    = func3;
-            end
+                OP_LOAD: begin
+                    id_extop    = EXT_I;
+                    id_regwr    = 1'b1;
+                    id_alubsrc  = ALU_B_IMM;
+                    id_memtoreg = 1'b1;
+                    id_memop    = func3;
+                    case (func3)
+                        MEM_BYTE, MEM_HALF, MEM_WORD, 3'b100, 3'b101: ;
+                        default: id_illegal = 1'b1;
+                    endcase
+                end
+                OP_STORE: begin
+                    id_extop    = EXT_S;
+                    id_alubsrc  = ALU_B_IMM;
+                    id_memwr    = 1'b1;
+                    id_memop    = func3;
+                    case (func3)
+                        MEM_BYTE, MEM_HALF, MEM_WORD: ;
+                        default: id_illegal = 1'b1;
+                    endcase
+                end
 
-            default: ;
-        endcase
+                OP_SYSTEM: begin
+                    case (func3)
+                        3'b000: begin
+                            if (instr == 32'h3020_0073)
+                                id_mret = 1'b1;
+                            else if (instr == 32'h0000_0073)
+                                id_ecall = 1'b1;
+                            else if (instr == 32'h0010_0073)
+                                id_ebreak = 1'b1;
+                            else
+                                id_illegal = 1'b1;
+                        end
+                        F3_CSRRW, F3_CSRRS, F3_CSRRC,
+                        F3_CSRRWI, F3_CSRRSI, F3_CSRRCI: begin
+                            id_is_csr   = 1'b1;
+                            id_csr_f3   = func3;
+                            id_csr_addr = instr[31:20];
+                            id_regwr    = 1'b1;     // rd 得到 CSR 旧值
+                            if (!csr_supported(instr[31:20]))
+                                id_illegal = 1'b1;
+                        end
+                        default: id_illegal = 1'b1;
+                    endcase
+                end
+
+                default: id_illegal = 1'b1;
+            endcase
+        end
     end
 
     // 立即数选择
@@ -361,7 +572,7 @@ module rv32ip(
     wire [31:0] id_busA, id_busB, wb_data;
 
     // ------------------------------------------------------------------
-    // EX 阶段: 前转、ALU、分支判断
+    // EX 阶段: 前转、ALU、M 扩展、CSR、分支判断、异常判定
     // ------------------------------------------------------------------
 
     // 前转来源: MEM 级 ALU 结果优先于 WB 级写回数据.
@@ -414,7 +625,146 @@ module rv32ip(
         endcase
     end
 
+    // ------------------------------------------------------------------
+    // M 扩展: 乘法 (组合) 与除法器 (逐位迭代)
+    // ------------------------------------------------------------------
+
+    // 乘法: 32x32 的 64 位积. 两个 32 位无符号/有符号数乘出的 64 位结果都能
+    // 放进 64 位里, 取低 32 位是 mul, 取高 32 位是 mulh/mulhsu/mulhu.
+    wire signed [63:0] ex_a_s64 = $signed({{32{ex_alu_a[31]}}, ex_alu_a});
+    wire signed [63:0] ex_b_s64 = $signed({{32{ex_alu_b[31]}}, ex_alu_b});
+    wire signed [63:0] ex_a_u64 = $signed({32'b0, ex_alu_a});
+    wire signed [63:0] ex_b_u64 = $signed({32'b0, ex_alu_b});
+    wire signed [63:0] ex_mul_ss = ex_a_s64 * ex_b_s64;
+    wire signed [63:0] ex_mul_su = ex_a_s64 * ex_b_u64;
+    wire signed [63:0] ex_mul_uu = ex_a_u64 * ex_b_u64;
+
+    // 除法: 被除数和除数先取绝对值, 迭代结束后按符号修正.
+    // 0x8000_0000 取绝对值仍是 0x8000_0000, 无符号意义下就是 2^31, 正好正确.
+    wire        ex_is_div  = EX_is_m & EX_mop[2];        // div/divu/rem/remu
+    wire        ex_is_sdiv = (EX_mop == M_DIV) | (EX_mop == M_REM);
+    wire [31:0] div_abs_a  = (ex_is_sdiv & ex_alu_a[31]) ? (~ex_alu_a + 32'd1) : ex_alu_a;
+    wire [31:0] div_abs_b  = (ex_is_sdiv & ex_alu_b[31]) ? (~ex_alu_b + 32'd1) : ex_alu_b;
+
+    wire [32:0] div_shift    = {div_rem[31:0], div_quo[31]};
+    wire [32:0] div_sub      = div_shift - {1'b0, div_divisor};
+    wire        div_ge       = (div_shift >= {1'b0, div_divisor});
+    wire [32:0] div_rem_next = div_ge ? div_sub : div_shift;
+    wire [31:0] div_quo_next = {div_quo[30:0], div_ge};
+
+    wire [31:0] div_quo_final = div_byzero ? 32'hFFFF_FFFF :
+                                div_quo_neg ? (~div_quo + 32'd1) : div_quo;
+    wire [31:0] div_rem_final = div_byzero ? div_dividend :
+                                div_rem_neg ? (~div_rem[31:0] + 32'd1)
+                                            : div_rem[31:0];
+
+    // 一次除法的结束条件: 已经启动 (div_busy) 且 32 位商都算完 (div_cnt == 0)
+    wire div_wait = (ex_is_div & ~div_busy) | (div_busy & (div_cnt != 6'd0));
+
+    reg [31:0] ex_m_result;
+    always @(*) begin
+        case (EX_mop)
+            M_MUL:    ex_m_result = ex_mul_ss[31:0];
+            M_MULH:   ex_m_result = ex_mul_ss[63:32];
+            M_MULHSU: ex_m_result = ex_mul_su[63:32];
+            M_MULHU:  ex_m_result = ex_mul_uu[63:32];
+            M_DIV:    ex_m_result = div_quo_final;
+            M_DIVU:   ex_m_result = div_quo_final;
+            M_REM:    ex_m_result = div_rem_final;
+            M_REMU:   ex_m_result = div_rem_final;
+            default:  ex_m_result = 32'b0;
+        endcase
+    end
+
+    // ------------------------------------------------------------------
+    // CSR 读端口与写数据
+    // ------------------------------------------------------------------
+
+    // mip.bit11 直接跟随 irq_ext, 其余位恒为 0
+    wire [31:0] csr_mip_val = {20'b0, irq_ext, 11'b0};
+
+    reg [31:0] ex_csr_rdata;
+    always @(*) begin
+        case (EX_csr_addr)
+            CSR_MSTATUS:  ex_csr_rdata = csr_mstatus & 32'h0000_0088;
+            CSR_MISA:     ex_csr_rdata = 32'h4000_1100;
+            CSR_MIE:      ex_csr_rdata = csr_mie & 32'h0000_0800;
+            CSR_MTVEC:    ex_csr_rdata = csr_mtvec;
+            CSR_MSCRATCH: ex_csr_rdata = csr_mscratch;
+            CSR_MEPC:     ex_csr_rdata = csr_mepc;
+            CSR_MCAUSE:   ex_csr_rdata = csr_mcause;
+            CSR_MTVAL:    ex_csr_rdata = csr_mtval;
+            CSR_MIP:      ex_csr_rdata = csr_mip_val;
+            default:      ex_csr_rdata = 32'b0;
+        endcase
+    end
+
+    // 立即数形式的 CSR 指令把 rs1 字段当作 5 位无符号数
+    wire        ex_csr_imm = EX_csr_f3[2];
+    wire [31:0] ex_csr_src = ex_csr_imm ? {27'b0, EX_rs1} : ex_rs1data;
+
+    reg [31:0] ex_csr_wdata;
+    always @(*) begin
+        case (EX_csr_f3)
+            F3_CSRRW, F3_CSRRWI: ex_csr_wdata = ex_csr_src;
+            F3_CSRRS, F3_CSRRSI: ex_csr_wdata = ex_csr_rdata | ex_csr_src;
+            F3_CSRRC, F3_CSRRCI: ex_csr_wdata = ex_csr_rdata & ~ex_csr_src;
+            default:             ex_csr_wdata = ex_csr_src;
+        endcase
+    end
+
+    // CSRRS/CSRRC 的 rs1 为 x0 (立即数形式为 zimm=0) 时不写
+    wire ex_csr_writing = EX_is_csr &
+                          ((EX_csr_f3 == F3_CSRRW) | (EX_csr_f3 == F3_CSRRWI) |
+                           (EX_rs1 != 5'd0));
+
+    // ------------------------------------------------------------------
+    // 异常判定 (EX 阶段)
+    // ------------------------------------------------------------------
+
+    wire ex_is_load = EX_regwr & EX_memtoreg;
+
+    reg ex_addr_aligned;
+    always @(*) begin
+        case (EX_memop)
+            MEM_WORD:         ex_addr_aligned = (ex_alu_result[1:0] == 2'b00);
+            MEM_HALF, 3'b101: ex_addr_aligned = (ex_alu_result[0] == 1'b0);
+            default:          ex_addr_aligned = 1'b1;   // 字节总是对齐
+        endcase
+    end
+
+    wire ex_misaligned = (ex_is_load | EX_memwr) & ~ex_addr_aligned;
+
+    // 阻塞周期里 EX 用的是旧操作数, ALU 结果不可信, 不能在这里判异常:
+    // Load-use 阻塞时这条指令会在下一拍用前转后的操作数重新执行, 那时再判.
+    wire ex_trap_raw = EX_illegal | EX_ecall | EX_ebreak | ex_misaligned;
+    wire ex_trap     = ex_trap_raw & ~load_use & ~div_wait;
+
+    reg [3:0]  ex_trap_cause;
+    reg [31:0] ex_trap_tval;
+    always @(*) begin
+        if (EX_illegal) begin
+            ex_trap_cause = CAUSE_ILLEGAL;
+            ex_trap_tval  = EX_instr;
+        end else if (EX_ecall) begin
+            ex_trap_cause = CAUSE_ECALL;
+            ex_trap_tval  = 32'b0;
+        end else if (EX_ebreak) begin
+            ex_trap_cause = CAUSE_EBREAK;
+            ex_trap_tval  = 32'b0;
+        end else if (EX_memwr) begin
+            ex_trap_cause = CAUSE_STORE;
+            ex_trap_tval  = ex_alu_result;
+        end else begin
+            ex_trap_cause = CAUSE_LOAD;
+            ex_trap_tval  = ex_alu_result;
+        end
+    end
+
+    // ------------------------------------------------------------------
     // 分支判断: 相等直接比较两个源操作数, 大小用 ALU 的 SLT/SLTU 结果
+    // ------------------------------------------------------------------
+
     wire ex_equal = (ex_alu_a == ex_alu_b);
     wire ex_less  = (EX_aluctr == ALU_SLTU) ? ex_lt_u : ex_lt_s;
 
@@ -437,6 +787,17 @@ module rv32ip(
     wire [31:0] ex_rs1_imm_al   = {ex_rs1_imm[31:1], 1'b0};
     wire [31:0] ex_branch_target = (EX_branch == BR_JALR) ? ex_rs1_imm_al : ex_pc_imm;
 
+    // EX 写回结果: CSR 读出的旧值 / M 扩展结果 / 普通 ALU 结果
+    reg [31:0] ex_result;
+    always @(*) begin
+        if (EX_is_csr)
+            ex_result = ex_csr_rdata;
+        else if (EX_is_m)
+            ex_result = ex_m_result;
+        else
+            ex_result = ex_alu_result;
+    end
+
     // ------------------------------------------------------------------
     // 冒险控制
     // ------------------------------------------------------------------
@@ -445,15 +806,35 @@ module rv32ip(
     wire load_use = MEM_regwr & MEM_memtoreg & (MEM_rd != 5'd0) &
                     ((MEM_rd == EX_rs1) | (MEM_rd == EX_rs2));
 
-    wire stallIF = load_use;    // PC 保持
-    wire stallID = load_use;    // IF/ID 保持
-    wire stallEX = load_use;    // ID/EX 保持
-    wire flushEX = load_use;    // EX/MEM 清零, 插入气泡
+    // CSR 写和 mret 在 EX 时, ID 里的下一条指令停一拍, 让紧接着的 CSR 读
+    // 在 EX 阶段看到已经写好的新值. 这一拍 EX/MEM 照常锁存 CSR 指令的结果,
+    // 但 ID/EX 必须插入气泡, 不能把下一条指令同时放进来.
+    wire csr_stall = ex_csr_writing | EX_mret | ex_trap;
+
+    wire stallIF = load_use | div_wait | csr_stall;    // PC 保持
+    wire stallID = load_use | div_wait | csr_stall;    // IF/ID 保持
+    wire stallEX = load_use | div_wait;                // ID/EX 保持, 重新执行 EX
+    // 除法迭代和异常发生时 EX/MEM 插气泡; 中断时 EX 里的指令照常完成
+    wire flushEX = load_use | div_wait | ex_trap;
+
+    // 中断: 电平有效, 要求 mstatus.MIE 和 mie.MEIE 都置位, 且流水线没有阻塞.
+    // IF/ID 为空 (刚冲刷完) 或 EX 正在执行跳转时不响应, 否则 mepc 会对不准.
+    wire irq_pending = irq_ext & csr_mstatus[3] & csr_mie[11];
+    wire irq_take = irq_pending & ~stallIF & ~ex_branch_taken & ~EX_mret &
+                    (IF_ID_instr != 32'b0) & ~reset;
+
+    wire trap_take = ex_trap | irq_take;
+
+    // 异常取 EX 的 PC, 中断取 ID 里那条还没执行的指令的 PC
+    wire [31:0] trap_epc   = irq_take ? IF_ID_pc : EX_pc;
+    wire [31:0] trap_cause = irq_take ? 32'h8000_000B : {28'b0, ex_trap_cause};
+    wire [31:0] trap_tval  = irq_take ? 32'b0 : ex_trap_tval;
+    wire [31:0] trap_pc    = {csr_mtvec[31:2], 2'b00};
 
     // 跳转在 EX 阶段解决, 冲刷 IF/ID 和 ID/EX.
     // 阻塞的周期里跳转结果是用旧数据算的, 必须屏蔽冲刷
-    wire flushIF = ex_branch_taken & ~stallID;   // 清 IF/ID
-    wire flushID = ex_branch_taken & ~stallEX;   // 清 ID/EX
+    wire flushIF = trap_take | EX_mret | (ex_branch_taken & ~stallID);  // 清 IF/ID
+    wire flushID = trap_take | EX_mret | (ex_branch_taken & ~stallEX);  // 清 ID/EX
 
     // ------------------------------------------------------------------
     // WB 阶段: 选择写回数据
@@ -476,10 +857,14 @@ module rv32ip(
     // 时序: 全部在时钟下降沿更新
     // ------------------------------------------------------------------
 
-    // PC: 阻塞优先级最高, 其次是跳转
+    // PC: 异常/中断优先, 其次 mret, 再次阻塞, 最后跳转
     always @(negedge clock) begin
         if (reset)
             pc <= 32'b0;
+        else if (trap_take)
+            pc <= trap_pc;
+        else if (EX_mret)
+            pc <= csr_mepc;
         else if (stallIF)
             pc <= pc;
         else if (ex_branch_taken)
@@ -507,6 +892,7 @@ module rv32ip(
     always @(negedge clock) begin
         if (reset) begin
             EX_pc       <= 32'b0;
+            EX_instr    <= 32'b0;
             EX_imm      <= 32'b0;
             EX_rs1data  <= 32'b0;
             EX_rs2data  <= 32'b0;
@@ -521,8 +907,18 @@ module rv32ip(
             EX_memop    <= MEM_WORD;
             EX_regwr    <= 1'b0;
             EX_memtoreg <= 1'b0;
+            EX_is_m     <= 1'b0;
+            EX_mop      <= M_MUL;
+            EX_is_csr   <= 1'b0;
+            EX_csr_f3   <= 3'b000;
+            EX_csr_addr <= 12'b0;
+            EX_mret     <= 1'b0;
+            EX_ecall    <= 1'b0;
+            EX_ebreak   <= 1'b0;
+            EX_illegal  <= 1'b0;
         end else if (flushID) begin
             EX_pc       <= 32'b0;
+            EX_instr    <= 32'b0;
             EX_imm      <= 32'b0;
             EX_rs1data  <= 32'b0;
             EX_rs2data  <= 32'b0;
@@ -537,6 +933,15 @@ module rv32ip(
             EX_memop    <= MEM_WORD;
             EX_regwr    <= 1'b0;
             EX_memtoreg <= 1'b0;
+            EX_is_m     <= 1'b0;
+            EX_mop      <= M_MUL;
+            EX_is_csr   <= 1'b0;
+            EX_csr_f3   <= 3'b000;
+            EX_csr_addr <= 12'b0;
+            EX_mret     <= 1'b0;
+            EX_ecall    <= 1'b0;
+            EX_ebreak   <= 1'b0;
+            EX_illegal  <= 1'b0;
         end else if (stallEX) begin
             // 阻塞期间 EX 用旧数据算出的结果会被丢弃, 但 WB->EX 前转得到的新数据
             // 必须留在段寄存器里, 否则重新执行 EX 时旧指令已经离开 WB, 数据就丢了
@@ -544,8 +949,37 @@ module rv32ip(
                 EX_rs1data <= wb_data;
             if (wb_fwd_rs2)
                 EX_rs2data <= wb_data;
+        end else if (csr_stall) begin
+            // CSR 指令已经在本拍下降沿更新了 CSR 寄存器, 它正常进入 MEM;
+            // 这里把 ID/EX 清成气泡, ID 里的指令下一拍再进 EX
+            EX_pc       <= 32'b0;
+            EX_instr    <= 32'b0;
+            EX_imm      <= 32'b0;
+            EX_rs1data  <= 32'b0;
+            EX_rs2data  <= 32'b0;
+            EX_rs1      <= 5'b0;
+            EX_rs2      <= 5'b0;
+            EX_rd       <= 5'b0;
+            EX_branch   <= BR_NONE;
+            EX_aluasrc  <= ALU_A_RS1;
+            EX_alubsrc  <= ALU_B_RS2;
+            EX_aluctr   <= ALU_ADD;
+            EX_memwr    <= 1'b0;
+            EX_memop    <= MEM_WORD;
+            EX_regwr    <= 1'b0;
+            EX_memtoreg <= 1'b0;
+            EX_is_m     <= 1'b0;
+            EX_mop      <= M_MUL;
+            EX_is_csr   <= 1'b0;
+            EX_csr_f3   <= 3'b000;
+            EX_csr_addr <= 12'b0;
+            EX_mret     <= 1'b0;
+            EX_ecall    <= 1'b0;
+            EX_ebreak   <= 1'b0;
+            EX_illegal  <= 1'b0;
         end else begin
             EX_pc       <= IF_ID_pc;
+            EX_instr    <= IF_ID_instr;
             EX_imm      <= id_imm;
             EX_rs1data  <= id_busA;
             EX_rs2data  <= id_busB;
@@ -560,6 +994,15 @@ module rv32ip(
             EX_memop    <= id_memop;
             EX_regwr    <= id_regwr;
             EX_memtoreg <= id_memtoreg;
+            EX_is_m     <= id_is_m;
+            EX_mop      <= id_mop;
+            EX_is_csr   <= id_is_csr;
+            EX_csr_f3   <= id_csr_f3;
+            EX_csr_addr <= id_csr_addr;
+            EX_mret     <= id_mret;
+            EX_ecall    <= id_ecall;
+            EX_ebreak   <= id_ebreak;
+            EX_illegal  <= id_illegal;
         end
     end
 
@@ -573,7 +1016,7 @@ module rv32ip(
             MEM_regwr      <= 1'b0;
             MEM_memtoreg   <= 1'b0;
         end else begin
-            MEM_alu_result <= ex_alu_result;
+            MEM_alu_result <= ex_result;
             MEM_rs2data    <= ex_rs2data;
             MEM_rd         <= EX_rd;
             MEM_memwr      <= EX_memwr;
@@ -596,6 +1039,84 @@ module rv32ip(
             WB_rd         <= MEM_rd;
             WB_regwr      <= MEM_regwr;
             WB_memtoreg   <= MEM_memtoreg;
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // 迭代除法器: 每拍走一位, 32 位商, 同时得到余数.
+    // 被除数是 32 位绝对值, 余数寄存器取 33 位便于和除数比较.
+    // ------------------------------------------------------------------
+
+    wire div_start = ex_is_div & ~div_busy & ~load_use & ~ex_trap & ~reset;
+
+    always @(negedge clock) begin
+        if (reset) begin
+            div_busy     <= 1'b0;
+            div_cnt      <= 6'd0;
+            div_quo      <= 32'b0;
+            div_rem      <= 33'b0;
+            div_divisor  <= 32'b0;
+            div_quo_neg  <= 1'b0;
+            div_rem_neg  <= 1'b0;
+            div_byzero   <= 1'b0;
+            div_dividend <= 32'b0;
+        end else if (div_start) begin
+            div_busy     <= 1'b1;
+            div_cnt      <= 6'd32;
+            div_quo      <= div_abs_a;
+            div_rem      <= 33'b0;
+            div_divisor  <= div_abs_b;
+            div_quo_neg  <= ex_is_sdiv & (ex_alu_a[31] ^ ex_alu_b[31]);
+            div_rem_neg  <= ex_is_sdiv & ex_alu_a[31];
+            div_byzero   <= (ex_alu_b == 32'd0);
+            div_dividend <= ex_alu_a;
+        end else if (div_busy) begin
+            if (div_cnt != 6'd0) begin
+                div_quo <= div_quo_next;
+                div_rem <= div_rem_next;
+                div_cnt <= div_cnt - 6'd1;
+            end else begin
+                // 32 位商已经算完, 这一拍 EX 把结果送进 EX/MEM, 除法器释放
+                div_busy <= 1'b0;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // CSR 寄存器: 机器模式, 写发生在 EX 的时钟下降沿
+    // ------------------------------------------------------------------
+
+    wire ex_csr_we = ex_csr_writing & ~ex_trap & ~load_use;
+
+    always @(negedge clock) begin
+        if (reset) begin
+            csr_mstatus  <= 32'b0;
+            csr_mie      <= 32'b0;
+            csr_mtvec    <= 32'b0;
+            csr_mscratch <= 32'b0;
+            csr_mepc     <= 32'b0;
+            csr_mcause   <= 32'b0;
+            csr_mtval    <= 32'b0;
+        end else if (trap_take) begin
+            csr_mepc             <= trap_epc;
+            csr_mcause           <= trap_cause;
+            csr_mtval            <= trap_tval;
+            csr_mstatus[7]       <= csr_mstatus[3];   // MPIE <= MIE
+            csr_mstatus[3]       <= 1'b0;             // MIE  <= 0
+        end else if (EX_mret) begin
+            csr_mstatus[3]       <= csr_mstatus[7];   // MIE  <= MPIE
+            csr_mstatus[7]       <= 1'b1;             // MPIE <= 1
+        end else if (ex_csr_we) begin
+            case (EX_csr_addr)
+                CSR_MSTATUS:  csr_mstatus  <= ex_csr_wdata & 32'h0000_0088;
+                CSR_MIE:      csr_mie      <= ex_csr_wdata & 32'h0000_0800;
+                CSR_MTVEC:    csr_mtvec    <= {ex_csr_wdata[31:2], 2'b00};
+                CSR_MSCRATCH: csr_mscratch <= ex_csr_wdata;
+                CSR_MEPC:     csr_mepc     <= ex_csr_wdata;
+                CSR_MCAUSE:   csr_mcause   <= ex_csr_wdata;
+                CSR_MTVAL:    csr_mtval    <= ex_csr_wdata;
+                default: ;   // misa/mip 只读, 写忽略
+            endcase
         end
     end
 

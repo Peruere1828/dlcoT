@@ -1,4 +1,4 @@
-# lab12 exp1_system 软件工程, RV32I 裸机程序
+# lab12 exp1_system 软件工程, RV32IM 裸机程序
 #
 # 在 exp1_system 目录下用容器编译:
 #   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -8,11 +8,17 @@
 # 产物 main.hex 与 main_d.hex 复制到上一级目录, 供 Vivado 的 $readmemh 使用
 #
 # 关键参数:
-#   -march=rv32i -mabi=ilp32  交叉 GCC 默认生成 RV64, 必须显式指定
+#   -march=rv32im -mabi=ilp32  CPU 有硬件乘除法; 默认生成 RV64, 必须显式指定
 #   -mno-relax                关闭链接松弛, 指令序列与反汇编一致
 #   -Wl,--build-id=none       Ubuntu 的 GCC 会生成 .note.gnu.build-id 挤占地址 0
 #   -fno-stack-protector      Ubuntu 默认开 SSP, 会引入 __stack_chk_fail
-#   -nostdlib -nolibc         没有 C 库, 除法等由 mul.c 提供
+#   -nostdlib -nolibc         没有 C 库, 全部库函数自己实现
+#   -O2                       游戏和跑分要有速度, 需要更小的镜像就传 OPT=-O0
+#
+# 退回没有硬件乘除法的 RV32I 版本时用:
+#   make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
+# 这一版把 ARCH 换成 rv32i 并把 mul.c 一起编进来, 提供 __mulsi3/__divsi3 等.
+# 切换指令集前先 make clean, 否则会复用用旧参数编出来的 .o 文件.
 
 XLEN          ?= 32
 RISCV_PREFIX  ?= riscv$(XLEN)-unknown-elf-
@@ -21,15 +27,23 @@ RISCV_OBJCOPY ?= $(RISCV_PREFIX)objcopy -O verilog
 RISCV_OBJDUMP ?= $(RISCV_PREFIX)objdump --disassemble-all --disassemble-zeroes \
                  --section=.text --section=.text.startup --section=.text.init --section=.data
 
-ARCH      := -march=rv32i -mabi=ilp32 -mno-relax
+ARCH      := -march=rv32im -mabi=ilp32 -mno-relax
 GCC_WARNS := -Wall -Wextra
-OPT       ?= -O0
+OPT       ?= -O2
+
+# 默认不编 mul.c: RV32IM 有硬件乘除法, 再链进来只会白占空间.
+# RV32I=1 时退回软件乘除法: ARCH 换成 rv32i, 把 mul.c 一起编进来
+ifeq ($(RV32I),1)
+ARCH := -march=rv32i -mabi=ilp32 -mno-relax
+SRCS := $(wildcard *.c)
+else
+SRCS := $(filter-out mul.c,$(wildcard *.c))
+endif
 
 RISCV_GCC_OPTS ?= $(ARCH) -static -mcmodel=medany -fvisibility=hidden \
                   -Wl,--build-id=none -Tsections.ld -nostdlib -nolibc -nostartfiles \
                   -fno-builtin -fno-stack-protector $(GCC_WARNS)
 
-SRCS := $(wildcard *.c)
 OBJS := $(SRCS:.c=.o)
 EXEC := main
 

@@ -116,15 +116,13 @@ void gfx_wait_frame(void)
     }
 }
 
-/* 有按键返回 1 并吃掉, 没有返回 0. 图形演示里任意键退出 */
+/* 有按键返回 1 并吃掉, 没有返回 0. 图形演示里任意键退出.
+ * 必须走 getchar: 中断打开后按键先进软件环形缓冲, 直接读硬件 FIFO 会看不到,
+ * 中断里已经把它搬走了.
+ */
 static int gfx_key(void)
 {
-    if ((REG32(KBD_STATUS) & KBD_VALID) != 0u) {
-        (void)REG32(KBD_DATA);
-        REG32(KBD_POP) = 1u;
-        return 1;
-    }
-    return 0;
+    return (getchar() >= 0) ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
