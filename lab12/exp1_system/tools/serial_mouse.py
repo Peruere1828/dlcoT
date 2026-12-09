@@ -11,7 +11,7 @@ dy 为正表示向下. 硬件解析这 6 个字节后就从键盘 FIFO 的输入
 
 事件来源默认是 Linux 的 /dev/input/mice, 每次 3 字节: 按键、dx、dy,
 dy 按 Linux 的约定正数表示向上, 脚本默认把它翻成屏幕的向下为正, 需要
-原始方向时加 --invert-y. 连续的小幅移动会先累加成一个报文再发, 减少
+保留 Linux 方向时加 --invert-y. 连续的小幅移动会先累加成一个报文再发, 减少
 串口负载; 按键状态变化时立即补发一个报文, 让按键不滞后.
 
 用法:
@@ -57,7 +57,7 @@ class Packetizer:
 
     def _convert(self, dx, dy):
         ax = dx * self.scale
-        ay = dy * self.scale
+        ay = -dy * self.scale          # Linux 向上为正, 协议向下为正
         if self.invert_y:
             ay = -ay
         return ax, ay
@@ -107,15 +107,15 @@ class Packetizer:
 
 def selftest():
     cases = [
-        ("single move", [(0, 5, -5)], {}, b"\x1b[M\x00\x05\xfb"),
+        ("single move", [(0, 5, -5)], {}, b"\x1b[M\x00\x05\x05"),
         ("button down", [(1, 0, 0)], {}, b"\x1b[M\x01\x00\x00"),
         ("clamp high", [(0, 300, 0)], {}, b"\x1b[M\x00\x7f\x00"),
         ("clamp low", [(0, -300, 0)], {}, b"\x1b[M\x00\x80\x00"),
-        ("coalesce", [(0, 3, 4), (0, 5, 6)], {}, b"\x1b[M\x00\x08\x0a"),
+        ("coalesce", [(0, 3, 4), (0, 5, 6)], {}, b"\x1b[M\x00\x08\xf6"),
         ("button change", [(0, 3, 0), (1, 2, 0)], {},
          b"\x1b[M\x00\x03\x00\x1b[M\x01\x02\x00"),
-        ("scale", [(0, 10, -10)], {"scale": 2.0}, b"\x1b[M\x00\x14\xec"),
-        ("invert y", [(0, 4, 6)], {"invert_y": True}, b"\x1b[M\x00\x04\xfa"),
+        ("scale", [(0, 10, -10)], {"scale": 2.0}, b"\x1b[M\x00\x14\x14"),
+        ("invert y", [(0, 4, 6)], {"invert_y": True}, b"\x1b[M\x00\x04\x06"),
         ("scale clamp", [(0, 20, 0)], {"scale": 10.0}, b"\x1b[M\x00\x7f\x00"),
         ("button mask", [(0xFF, 0, 0)], {}, b"\x1b[M\x07\x00\x00"),
         ("no event", [], {}, b""),
@@ -153,21 +153,20 @@ def emit(pkt, args, ser):
 
 
 def run(args):
-    try:
-        import serial
-    except ImportError:
-        print("serial_mouse: 需要 pyserial: pip install pyserial", file=sys.stderr)
-        return 1
-
     if args.scale <= 0.0:
         print("serial_mouse: --scale 必须大于 0", file=sys.stderr)
         return 1
-    if not args.port:
+    if (not args.port) and (not args.dry_run):
         print("serial_mouse: 需要 --port, 例如 --port /dev/ttyUSB0", file=sys.stderr)
         return 1
 
     ser = None
     if not args.dry_run:
+        try:
+            import serial
+        except ImportError:
+            print("serial_mouse: 需要 pyserial: pip install pyserial", file=sys.stderr)
+            return 1
         ser = serial.Serial(args.port, 115200, timeout=0)
 
     try:
