@@ -13,7 +13,8 @@
 | CPU RV32IM | 已完成，单周期 `mul/mulh/mulhsu/mulhu`，32 拍迭代 `div/divu/rem/remu`，软件默认 `-march=rv32im -O2` |
 | CSR、trap、中断 | 已完成，`mstatus/mie/mtvec/mscratch/mepc/mcause/mtval/mip`，ecall/ebreak/非法指令/非对齐异常，`irq_ext` 机器外部中断 |
 | 中断控制器 | 已完成，`0x00D0_0000` 的 PEND/MASK/ACK，定时器、键盘、鼠标、串口四路 |
-| 串口鼠标 | 已完成，主机 `tools/serial_mouse.py` 发六字节包，硬件解析后写鼠标寄存器并产生中断 |
+| 串口鼠标 | 已完成，主机 `tools/serial_mouse.py` 发六字节包，硬件解析后写鼠标寄存器并产生中断；Linux 读 `/dev/input/mice`，Windows 轮询光标 |
+| 串口扫雷 | 已完成，`mines s` 用 ANSI 光标定位把棋盘增量镜像到串口 |
 | 打砖块 | 已完成，320×240 图形，鼠标和方向键控制挡板，空格发球，`breakout test` 为确定性物理自检 |
 | 硬件光标 | 已完成，寄存器存物理行，硬件减 `top_row` 换成屏幕行再比较 |
 | Tab、方向键、Home/End/Delete | 已完成，硬件送控制字节，软件在 `readline` 里实现行编辑 |
@@ -23,7 +24,8 @@
 | `sys_mmio_tb.v` 外设级仿真 | `TEST PASSED`，含 Tab 与 `E0` 扩展键的字节映射、串口 MMIO、PIC 与鼠标寄存器 |
 | `rv32im_tb.v` CPU 级仿真 | `TEST PASSED`，37 个乘除法结果，含负数、除零和 `INT_MIN / -1` |
 | `csr_tb.v` CPU 级仿真 | `TEST PASSED`，CSR 读写、ecall/ebreak、非法指令、非对齐访存、外部中断 |
-| `sys_game_tb.v` 全系统仿真 | `TEST PASSED`，串口鼠标、定时器中断、`breakout test`、真实游戏主循环的挡板移动和发球；约 127ms |
+| `sys_game_tb.v` 全系统仿真 | `TEST PASSED`，串口鼠标、定时器中断、`breakout test`、真实游戏主循环的挡板移动和发球；约 100ms |
+| `mines_serial_tb.v` 全系统仿真 | `TEST PASSED`，串口发 `mines s 7`，检查 ANSI 棋盘、状态行和退出；约 125ms |
 | `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 70ms |
 | 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
 | 代码分层 | 除 `rv32ip.v` 外拆成 6 个 RTL 文件：顶层、总线、视频、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
@@ -168,6 +170,7 @@ lab12/exp1_system/
 ├── rv32im_tb.v        CPU 乘除法自检
 ├── csr_tb.v           CPU CSR、异常与中断自检
 ├── sys_game_tb.v      中断、串口鼠标与打砖块全系统自检
+├── mines_serial_tb.v  扫雷串口镜像自检
 ├── audio_tb.v         音频 PWM、音高、包络与静音自检
 ├── sys_mmio_tb.v      外设与总线的自检 testbench
 ├── uart_tb.v          串口收发与键映射
@@ -305,11 +308,13 @@ CPU 实现机器模式的 `mstatus`、`misa`、`mie`、`mtvec`、`mscratch`、`m
 
 ### 3.11 串口鼠标与打砖块
 
-J5 的 USB HOST 同时只能接一个 HID 设备，接鼠标就没了键盘，所以鼠标走 J6 的串口。主机脚本 `tools/serial_mouse.py` 从 `/dev/input/mice` 读相对位移，按 115200 发 `1B 5B 4D btn dx dy` 六字节包。`sys_serial.v` 里的 `uart_mouse` 只吞掉包头后的三个 payload，包头 `ESC [ M` 在键映射里本来就是一个被丢弃的完整序列，所以方向键 `ESC [ A` 不受影响。
+J5 的 USB HOST 同时只能接一个 HID 设备，接鼠标就没了键盘，所以鼠标走 J6 的串口。主机脚本 `tools/serial_mouse.py` 在 Linux 从 `/dev/input/mice` 读相对位移，在 Windows 轮询光标位置，按 115200 发 `1B 5B 4D btn dx dy` 六字节包。`sys_serial.v` 里的 `uart_mouse` 只吞掉包头后的三个 payload，包头 `ESC [ M` 在键映射里本来就是一个被丢弃的完整序列，所以方向键 `ESC [ A` 不受影响。
 
 鼠标寄存器在 `0x0030_0010` 到 `0x0030_0020`：累计 `dx/dy` 是 16 位有符号并饱和，按键三位，状态 bit0 表示有待处理事件，写 `MOUSE_ACK` 清位移和状态、保留按键。鼠标事件同时送 PIC bit2。
 
-打砖块在 `sw/game.c`。320×240 图形，10×5 块砖，三条命，挡板在最下面。鼠标水平位移一比一映射到挡板，左右方向键每次移动 6 像素，空格或鼠标左键发球，`P` 暂停，`Q`/`Esc`/Ctrl+C 退出。画面每帧整屏重画，填充用 32 位 `sw` 一次写四个像素；帧率用 1ms 定时器中断对 16ms 一帧。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界。
+打砖块在 `sw/game.c`。320×240 图形，10×5 块砖，三条命，挡板在最下面。鼠标水平位移一比一映射到挡板，左右方向键每次移动 6 像素，空格或鼠标左键发球，`P` 暂停，`Q`/`Esc`/Ctrl+C 退出。
+
+扫雷默认只画 VGA；`mines s [种子]` 会把棋盘用 ANSI 光标定位增量镜像到串口，只发变化的格子和选中标记，状态行带 `sel: 行,列`，适合只用串口玩。打砖块画面用增量重画：第一帧画好砖块和 HUD，之后每帧只清挡板、球和被打掉砖块占过的矩形，再把受影响的活砖块补画回来，单帧只有几百个 32 位写；帧率直接对 VGA 场消隐的上升沿，固定 60Hz，不在 16ms 定时器和 60Hz 之间产生差拍。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界。
 
 ## 4. 软件设计
 
@@ -483,7 +488,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 按 AGENTS.md 的要求，每个上板子实验都要有自检 testbench，只选代表性用例，不穷举。
 
-目前有十个 testbench，全部在 iverilog 下 `TEST PASSED`：
+目前有十一个 testbench，全部在 iverilog 下 `TEST PASSED`：
 
 | testbench | 层次 | 覆盖 |
 | :--- | :--- | :--- |
@@ -496,6 +501,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 | `csr_tb.v` | CPU 级 | CSR 读写与冒险、ecall/ebreak、非法指令、非对齐访存、外部中断入口 |
 | `sys_uart_tb.v` | 系统级 | 串口上的终端输出、`ESC L` 装载小程序、imem/dmem/`cpu_hold`/PC |
 | `sys_game_tb.v` | 全系统 | 串口鼠标包、定时器中断、`breakout test`、真实游戏主循环的挡板与发球 |
+| `mines_serial_tb.v` | 全系统 | 串口发 `mines s 7`，检查 ANSI 棋盘标题、`#`、`moves:` 和退出 |
 | `sys_top_tb.v` | 全系统 | 真实 C 程序、PS/2 敲键、扫雷、`gfx test`、`note 523` 的音频 MMIO |
 
 **`sys_mmio_tb.v`（外设级，快）**
@@ -521,7 +527,12 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 - 装入真实的 `main.hex`，用 PS/2 敲命令、用 115200 时序发鼠标包。
 - 覆盖 `mouse` 命令、`breakout test`、`irq 3` 的 tick 增量。
 - 真正进入 `breakout`：右方向键和鼠标把挡板从 140 移到 146、186，空格发球后球向上运动，`Q` 退出后图形模式关闭。
-- 仿真约 127ms，内部超时保护 250ms。
+- 仿真约 100ms，内部超时保护 250ms。
+
+**`mines_serial_tb.v`（全系统，慢）**
+
+- 通过 UART 发 `mines s 7`，后台接收 `UART_RXD_OUT`，检查出现 `MINES`、`#` 和 `moves:`。
+- 再发 `q`，确认 VGA 提示符回到第 0 行；仿真约 125ms。
 
 **`sys_top_tb.v`（全系统，慢）**
 
@@ -584,6 +595,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | `music 1` | 小星星旋律完整，Ctrl+C 能立即停止 |
 | `irq 5` | 两行 `ticks` 至少相差 5，`trap` 保持 0 |
 | `mouse` + 主机鼠标 | 打印的 `dx/dy/btn` 与移动方向、按键一致，鼠标包不出现在命令行 |
+| `mines s 7` | 串口出现带 `#` 的 9×9 棋盘和 `sel:` 状态行，方向键移动只更新变化格 |
 | `bench 200000` | 打印操作数、毫秒数和每秒操作数，`sum` 每次相同 |
 | `breakout` | 图形模式进入，鼠标和方向键都能移动挡板，空格发球，打砖、掉命、`GAME OVER`/`YOU WIN`、`Q` 退出都正常 |
 | `breakout test` | 打印 `GAME TEST PASSED` |
@@ -691,7 +703,8 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | 工具链 | `riscv32:12` 容器，`riscv64-linux-gnu-gcc` 加 `-march=rv32im -O2` |
 | 中断控制器 | 独立 PIC，PEND/MASK/ACK 在 `0x00D0_0000`，CPU 只有一条 `irq_ext` |
 | 鼠标 | 串口六字节包 `1B 5B 4D btn dx dy`，寄存器在 `0x0030_0010` 到 `0x0030_0020` |
-| 打砖块 | 320×240 图形，鼠标/方向键控制，`breakout test` 做确定性物理自检 |
+| 打砖块 | 320×240 图形，鼠标/方向键控制，`breakout test` 做确定性物理自检；增量重画只清挡板/球/被打掉砖块 |
+| 串口扫雷 | `mines s` 用 ANSI 定位增量镜像棋盘，状态行带选中坐标 |
 | 帧缓冲写口 | 按 `dmemop` 支持 `sb/sh/sw`，游戏用 32 位写整屏填充 |
 
 仍未做、留作后续的项目：

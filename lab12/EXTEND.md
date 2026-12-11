@@ -358,7 +358,7 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 
 **风险。** 中。BRAM 推断、VGA 流水线延迟、显存地址译码、CPU 写带宽是主要问题。先用测试图把时序对齐，再做绘图库。
 
-**鼠标与游戏（2026-12-09）。** 帧缓冲写口扩展为按 `dmemop` 支持 `sb/sh/sw`，游戏用 32 位写一次填四个像素。鼠标走 J6 串口，主机 `tools/serial_mouse.py` 发 `1B 5B 4D btn dx dy`，`uart_mouse` 吞掉 payload，鼠标寄存器在 `0x0030_0010` 到 `0x0030_0020`，事件接 PIC bit2。`sw/game.c` 实现打砖块：鼠标水平位移一比一映射挡板，方向键每次 6 像素，空格或左键发球，`P` 暂停，`Q` 退出；`breakout test` 跑 200 步确定性物理。`sys_game_tb` 在真实游戏主循环里验证了挡板 140→146→186、发球和退出。
+**鼠标与游戏（2026-12-09）。** 帧缓冲写口扩展为按 `dmemop` 支持 `sb/sh/sw`，游戏用 32 位写一次填四个像素。游戏改成增量重画：第一帧画砖块和 HUD，之后每帧只清挡板、球和被打掉砖块的矩形，再把受影响的活砖块补画回来，避免整屏清屏造成的可见刷新。鼠标走 J6 串口，主机 `tools/serial_mouse.py` 发 `1B 5B 4D btn dx dy`，`uart_mouse` 吞掉 payload，鼠标寄存器在 `0x0030_0010` 到 `0x0030_0020`，事件接 PIC bit2。`sw/game.c` 实现打砖块：鼠标水平位移一比一映射挡板，方向键每次 6 像素，空格或左键发球，`P` 暂停，`Q` 退出；`breakout test` 跑 200 步确定性物理。`sys_game_tb` 在真实游戏主循环里验证了挡板 140→146→186、发球和退出。
 
 **实现情况（2026-12-06）。** 已按本节实现：`sys_video.v` 里 19200×32 的 simple dual-port BRAM 存 320×240 8bpp 帧缓冲，写口按 4 位字节使能，读口在 `pclk`；256 项 RGB444 调色板；硬件清屏引擎 19200 个周期完成；字符层延迟两拍与图形对齐，字模像素显示白色。软件在 `sw/gfx.c`，提供像素、直线、矩形、填充、圆和 `test/plasma/stars/cube/mandel` 五个演示。`gfx_tb` 覆盖调色板、字节写、清屏、2 倍放大和文字叠加，全系统 `sys_top_tb` 里用真实 C 程序验证了写帧缓冲与退出。"自动清屏" 用硬件引擎而不是软件逐字节写，星空演示因此能跑满 60Hz。
 
@@ -511,6 +511,7 @@ $$\text{step} = \left\lfloor \frac{f \cdot 2^{32}}{48000} \right\rfloor.$$
 | `eth_tb.v` | RMII PHY 模型、ARP、ICMP、校验和（本轮未做） |
 | `sys_mmio_tb.v` | 现有外设回归，PIC 与鼠标寄存器 |
 | `sys_game_tb.v` | 串口鼠标、定时器中断、打砖块物理与真实主循环 |
+| `mines_serial_tb.v` | `mines s` 的 ANSI 棋盘镜像与退出 |
 | `sys_top_tb.v` | 现有命令回归，加串口输入、加载器、音频命令 |
 
 iverilog 预检命令沿用 README 的写法，例如：
@@ -535,7 +536,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 4. 串口加载器：下载一个改过的 `main.hex`，运行，复位。
 5. 音频：`beep 440 500`，用耳朵听音高；频率准确性由 testbench 保证，有调音器 App 再核对。
 6. 图形：测试图、演示、切回终端。
-7. 中断与鼠标：`irq 5` 看 tick，`mouse` 看位移，`breakout` 用键鼠玩一局。
+7. 中断与鼠标：`irq 5` 看 tick，`mouse` 看位移，`breakout` 用键鼠玩一局；纯串口玩扫雷用 `mines s 7`。
 8. 以太网：链路灯、MDIO ID、`ping`、UDP（本轮跳过）。
 
 每一步都保留上一个可工作的版本。建议用 git 标签：`basic-ok`、`uart-ok`、`audio-ok`、`eth-ok`、`gfx-ok`，出问题时能退回去。

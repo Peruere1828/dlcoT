@@ -67,6 +67,7 @@ set_property generic {
 | `gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
 | `audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
 | `sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
+| `mines_serial_tb.v` | 全系统自检，串口发 `mines s 7`，检查 ANSI 棋盘和退出 |
 | `sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
 | `uart_tb.v` | 串口收发、键映射与鼠标包解析自检 |
 | `loader_tb.v` | 加载器协议自检 |
@@ -107,7 +108,7 @@ hello | time | fib n | help
 | `fib n` | 第 n 项斐波那契数，n > 46 提示溢出 |
 | `calc <表达式>` | 整数四则运算，支持括号、负号、`0x` 十六进制 |
 | `mem <地址> [个数]` | 按字打印数据地址空间，默认 8 个字，最多 32 个 |
-| `mines [种子]` | 扫雷小游戏，9×9 / 10 雷；不带种子时用毫秒计数 |
+| `mines [s] [种子]` | 扫雷小游戏，9×9 / 10 雷；带 `s` 时棋盘镜像到串口，不带种子时用毫秒计数 |
 | `gfx <演示>` | 图形模式，演示有 `test`、`plasma`、`stars`、`cube`、`mandel`，`gfx off` 回到字符模式 |
 | `beep [频率] [毫秒]` | 响一声，默认 440Hz、200ms |
 | `note <频率>` | 持续音，`note 0` 停止 |
@@ -210,7 +211,7 @@ music: done
 
 ### 2.4 串口鼠标
 
-板上的 USB HOST 口同一时间只能接一个 HID 设备，接鼠标就不能接键盘，所以鼠标走 J6 的串口。主机运行 `tools/serial_mouse.py`，它从 Linux 的 `/dev/input/mice` 读相对位移，按 115200 8N1 发六字节包：
+板上的 USB HOST 口同一时间只能接一个 HID 设备，接鼠标就不能接键盘，所以鼠标走 J6 的串口。主机运行 `tools/serial_mouse.py`：Linux 从 `/dev/input/mice` 读相对位移，Windows 轮询光标位置，统一按 115200 8N1 发六字节包：
 
 | 字节 | 含义 |
 | :--- | :--- |
@@ -221,18 +222,36 @@ music: done
 
 硬件里的 `uart_mouse` 只吞掉包头之后的三个字节，所以鼠标包不会进键盘 FIFO；普通的 `ESC [ A` 方向键序列不受影响。软件通过 `0x0030_0010` 到 `0x0030_0020` 读累计位移和按键，读 `MOUSE_ACK` 清待处理位。中断控制器把鼠标事件作为一路中断送给 CPU，`mouse` 命令可以打印最近一次事件。
 
+Linux：
+
 ```bash
 pip install pyserial
 python3 tools/serial_mouse.py --port /dev/ttyUSB1
 ```
 
-`--scale` 调灵敏度，`--invert-y` 反转垂直方向，`--dry-run` 只打印包不发串口。没有鼠标设备时用 `python3 tools/serial_mouse.py --selftest` 检查编码和限幅。鼠标包和终端输入共用一条串口，打游戏时不要在终端里同时敲命令；退出游戏后串口恢复正常。
+Windows：
+
+```bat
+pip install pyserial
+python tools\serial_mouse.py --port COM6
+```
+
+`--backend auto` 会按操作系统选择来源，也可以显式写 `--backend windows` 或 `--backend linux`。脚本每 2ms 把累计位移发一次，不会攒成 10ms 一批；`--scale` 调灵敏度，`--invert-y` 反转垂直方向，`--dry-run` 只打印包不发串口。没有鼠标设备时用 `python3 tools/serial_mouse.py --selftest` 检查编码和限幅。鼠标包和终端输入共用一条串口；Windows 的 COM 口是独占的，运行鼠标脚本前要先关闭串口终端（PuTTY 等），画面看 VGA。退出游戏后关掉脚本，终端可以重新打开。
 
 ## 3. 小游戏
 
 ### 3.1 扫雷
 
-`mines` 会清屏进入一个 9×9、10 颗雷的字符版扫雷。棋盘用 `#` 表示未翻开，`1`–`8` 是周围雷数，空格是周围没有雷的格子，`F` 是插旗，`*` 是踩到的雷。棋盘只画 VGA，串口只显示状态行；玩扫雷请用 VGA 和 PS/2 键盘，或者看 VGA 画面、用串口敲键。
+`mines` 会清屏进入一个 9×9、10 颗雷的字符版扫雷。棋盘用 `#` 表示未翻开，`1`–`8` 是周围雷数，空格是周围没有雷的格子，`F` 是插旗，`*` 是踩到的雷。
+
+`mines` 默认只画 VGA，串口只显示一行提示；用纯串口玩时加 `s`：
+
+```text
+> mines s          # 9x9 棋盘用 ANSI 光标定位镜像到串口, 种子用毫秒
+> mines s 7        # 固定种子 7
+```
+
+串口镜像只发送变化的格子和状态行，方向键移动时不会重发整张棋盘。选中格用格子右列上的 `>` 标记，状态行带 `sel: 行,列`。用 VGA 玩时用硬件光标，不需要加 `s`。
 
 | 按键 | 作用 |
 | :--- | :--- |
@@ -258,7 +277,7 @@ python3 tools/serial_mouse.py --port /dev/ttyUSB1
 | `P` | 暂停 / 继续 |
 | `Q`、`Esc`、Ctrl+C | 退出，回到命令行 |
 
-游戏每 16ms 更新一帧，用定时器中断的毫秒计数对帧。画面每帧整屏重画，填充函数用 32 位 `sw` 一次写四个像素，一帧约几毫秒。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界，最后打印 `GAME TEST PASSED`，适合放进仿真。
+游戏直接以 VGA 场消隐的上升沿为帧节拍，固定 60Hz，不再用 16ms 定时器硬对，避免和 60Hz 产生差拍。画面用增量重画：第一帧先清字符层和帧缓冲，之后每帧只清挡板、球和被打掉砖块占过的矩形，再把受影响的活砖块补画回来。HUD 只在比分或命数变化时重画，球场顶边留了 14 像素，球不会飞进 HUD。单帧只有几百个 32 位写，不再整屏清屏，所以看不到砖块逐行刷新的过程。`breakout test` 不开图形、不等按键，跑 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界，最后打印 `GAME TEST PASSED`，适合放进仿真。
 
 ## 4. 图形模式
 
@@ -381,7 +400,7 @@ make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
 
 ## 7. 仿真
 
-十个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
+十一个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
 
 ```bash
 RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v"
@@ -428,10 +447,15 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL sys_uart_tb.v && vvp /tmp/sys_uart.out"
 
-# 全系统中断、鼠标与打砖块, 约 127ms 仿真时间, 超时保护 250ms
+# 全系统中断、鼠标与打砖块, 约 100ms 仿真时间, 超时保护 250ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s sys_game_tb -o /tmp/game.out $RTL sys_game_tb.v && vvp /tmp/game.out"
+
+# 扫雷串口镜像, 约 125ms 仿真时间, 超时保护 250ms
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s mines_serial_tb -o /tmp/mines.out $RTL mines_serial_tb.v && vvp /tmp/mines.out"
 
 # 全系统, 约 70ms 仿真时间, 超时保护 300ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -455,7 +479,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 最后一段输入 `gfx test`，用真实 C 程序写图形寄存器，检查硬件进入图形模式、帧缓冲里出现 8 条彩条的调色板序号，再敲任意键退出，确认模式位清零并回到命令行。接着输入 `note 523` 和 `note 0`，检查 C 的解析、MMIO 译码、相位步长和门控位；声音波形本身由 `audio_tb` 负责。
 
-`sys_top_tb` 仿真时间约 70ms，`sys_game_tb` 约 127ms；Vivado 里要把默认的 1000ns 改掉，testbench 内的超时保护分别是 300ms 和 250ms。
+`sys_top_tb` 仿真时间约 70ms，`sys_game_tb` 约 100ms；Vivado 里要把默认的 1000ns 改掉，testbench 内的超时保护分别是 300ms 和 250ms。
 
 ## 8. 综合后要检查的警告
 
@@ -537,9 +561,14 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 音频只有噪声 | 检查 `sine256.hex` 是否加载、相位步长是否为 0、PWM 载波是否真是 100MHz 计数；默认音量 32 已经较小，需要更小时用 `vol 16` |
 | 音高不对 | `note 440` 时读 `AUD_STEP0` 应为 39370320；`note` 的频率按 $f \times 89478$ 计算，改采样率时要同步改 `sys_audio.v` 的 `SAMPLE_HZ` 和软件里的常数 |
 | `piano` 按键不响 | 先确认普通命令行能输入；钢琴只认 A W S E D F T G Y H U J K 和上下键，Q 退出。方向键换八度后屏幕会打印当前八度 |
+| 串口扫雷看不到棋盘 | 默认只画 VGA；用 `mines s` 打开串口镜像，终端要支持 ANSI 光标定位，窗口至少 24 行 |
+| Windows 鼠标脚本打不开 COM6 | COM 口是独占的，先关闭 PuTTY 等串口终端；设备管理器里确认哪个 COM 口是 J6 的 UART，通常不是第一个 |
+| Windows 鼠标方向反了 | 脚本默认把光标位移翻成屏幕方向；用 `--invert-y` 再翻一次，或用 `--scale` 调灵敏度 |
+| 打砖块画面有残影 | 增量重画只清挡板、球和被打掉砖块的矩形；如果自己改了绘制顺序，确保每帧把受影响的活砖块补画回来 |
+| 鼠标移动一顿一顿 | 先确认 `tools/serial_mouse.py` 是新版（每 2ms 发送，不是旧版攒 10ms）；Windows 上关闭“提高指针精确度”，`--scale` 先用 1.0；如果仍然卡，说明瓶颈在主机光标轮询，需要改成原始输入 |
 | 定时器中断不走 | 先读 `mstatus.MIE` 和 `mie.MEIE`，再看 PIC MASK 是否为 7、PEND bit0 是否在跳；`irq` 命令会同时打印中断次数和同步异常次数 |
 | 中断一来就死机 | 检查陷阱入口是否保存了全部寄存器、`mepc` 对中断不加 4、对 ecall 加 4；同步异常次数不为 0 说明程序里有非法指令或非对齐访问 |
 | 串口鼠标没反应 | 先跑 `serial_mouse.py --selftest`；确认包是 `1B 5B 4D btn dx dy`、串口是 115200 8N1、`mouse` 命令能看到事件；鼠标包不会进命令行，别把 payload 当成按键 |
-| 打砖块卡顿 | 确认软件是 `-O2` 且 `-march=rv32im`；帧缓冲填充用 `sw`，如果退回逐字节写会慢四倍；帧率由 1ms 定时器中断驱动，先看 `irq` 是否在走 |
+| 打砖块卡顿 | 确认软件是 `-O2` 且 `-march=rv32im`；帧缓冲填充用 `sw`，如果退回逐字节写会慢四倍；帧率由 VGA 场消隐驱动，先看 `gfx test` 是否正常；如果帧缓冲又退回逐字节写，画面会慢很多 |
 | 图形帧缓冲写不进去 | 检查 `gfx_wop` 是否接对；`sw` 需要 4 位字节使能全开，`sh` 按 `waddr[1]` 选高低半字 |
 | 仿真过了板上不对 | 先只看数码管和 LED：心跳 LED 在闪说明时钟与定时器正常，再查显存、键盘和串口 |
