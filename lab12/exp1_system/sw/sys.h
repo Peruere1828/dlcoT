@@ -174,7 +174,7 @@ u32         cmd_count(void);
 const char *cmd_name(u32 i);
 
 /* 扫雷小游戏 */
-void mines_run(u32 seed);
+void mines_run(u32 seed, u32 serial);
 
 /* 音频: 乐谱解码、单音、钢琴与音乐播放 */
 void audio_init(void);

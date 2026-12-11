@@ -21,6 +21,7 @@
 #define GB_PW       40      /* 挡板宽 */
 #define GB_PH       6       /* 挡板高 */
 #define GB_PADDLE_Y 220     /* 挡板上沿 */
+#define GB_TOP      14      /* 球场顶边, 留出上面的 HUD */
 
 #define GB_COLS     10
 #define GB_ROWS     5
@@ -34,7 +35,7 @@
 
 #define GB_VXMAX    3       /* 球的水平速度上界 */
 #define GB_VYMAX    6       /* 球的竖直速度上界 */
-#define GB_FRAME_MS 16u     /* 60Hz 一帧 16ms */
+/* 帧率由 VGA 场消隐决定, 不再用 16ms 定时器硬对, 避免和 60Hz 产生差拍 */
 
 #define GB_READY    0
 #define GB_RUN      1
@@ -65,8 +66,25 @@ static int g_state;
 static int g_px;                    /* 挡板左端 x */
 static int g_bx, g_by;              /* 球心 */
 static int g_vx, g_vy;
-static u32 g_use_irq;               /* 1 表示用中断的毫秒计数对帧 */
 static int g_need_exit;
+
+/* 增量重画: 每帧只清掉挡板、球和被打掉砖块占过的矩形, 不再整屏重画.
+ * 砖块本身只有被打掉时才变化, 所以画面不会看到整屏逐行刷新.
+ */
+#define GB_DIRTY_MAX 8
+
+typedef struct {
+    int x0, y0, x1, y1;
+} gb_rect;
+
+static gb_rect g_dirty[GB_DIRTY_MAX];
+static u32    g_ndirty;
+static int    g_pad_prev;
+static int    g_bx_prev, g_by_prev;
+static int    g_last_state, g_last_score, g_last_lives;
+static u8     g_first_draw;
+static u8     g_hit_valid;
+static int    g_hit_x0, g_hit_y0;
 
 /* ------------------------------------------------------------------
  * 帧缓冲: 32 位写口, 一次 4 个像素
@@ -268,6 +286,12 @@ static void game_reset(void)
     g_px      = (GW - GB_PW) / 2;
     ball_hold();
     g_state   = GB_READY;
+
+    g_first_draw = 1u;
+    g_hit_valid  = 0u;
+    g_pad_prev   = g_px;
+    g_bx_prev    = g_bx;
+    g_by_prev    = g_by;
 }
 
 static void paddle_move(int dx)
@@ -360,6 +384,9 @@ static int brick_hit(int prev_x, int prev_y)
             g_brick[i] = 0u;
             g_bremain--;
             g_score += 10;
+            g_hit_valid = 1u;
+            g_hit_x0    = bx0;
+            g_hit_y0    = by0;
 
             /* 上一帧球心在砖块上下方就竖直反弹, 在左右方就水平反弹 */
             if ((prev_y + GB_R <= by0) || (prev_y - GB_R >= by0 + GB_BRICK_H - 1)) {
@@ -425,8 +452,8 @@ static void game_update(void)
         if (g_vx > 0)
             g_vx = -g_vx;
     }
-    if (g_by < GB_R) {
-        g_by = GB_R;
+    if (g_by < GB_TOP + GB_R) {
+        g_by = GB_TOP + GB_R;
         if (g_vy < 0)
             g_vy = -g_vy;
     }
@@ -446,35 +473,43 @@ static void game_update(void)
 }
 
 /* ------------------------------------------------------------------
- * 画一帧
+ * 增量重画
  * ------------------------------------------------------------------ */
-static void game_draw(void)
+
+static void dirty_add(int x0, int y0, int x1, int y1)
 {
-    u32 r;
-    u32 c;
-    int x0;
-    int y0;
+    if (g_ndirty >= GB_DIRTY_MAX)
+        return;
+    g_dirty[g_ndirty].x0 = x0;
+    g_dirty[g_ndirty].y0 = y0;
+    g_dirty[g_ndirty].x1 = x1;
+    g_dirty[g_ndirty].y1 = y1;
+    g_ndirty++;
+}
 
-    gfill(0, 0, GW - 1, GH - 1, GB_C_BG);
+static int dirty_hit(int x0, int y0, int x1, int y1)
+{
+    u32 i;
 
-    for (r = 0; r < GB_ROWS; r++) {
-        for (c = 0; c < GB_COLS; c++) {
-            if (g_brick[r * GB_COLS + c] == 0u)
-                continue;
-            brick_rect(r, c, &x0, &y0);
-            gfill(x0, y0, x0 + GB_BRICK_W - 1, y0 + GB_BRICK_H - 1,
-                  g_brick_col[r]);
-        }
+    for (i = 0; i < g_ndirty; i++) {
+        if ((x1 < g_dirty[i].x0) || (x0 > g_dirty[i].x1) ||
+            (y1 < g_dirty[i].y0) || (y0 > g_dirty[i].y1))
+            continue;
+        return 1;
     }
+    return 0;
+}
 
-    gfill(g_px, GB_PADDLE_Y, g_px + GB_PW - 1, GB_PADDLE_Y + GB_PH - 1, GB_C_PAD);
-    gfill(g_bx - GB_R, g_by - GB_R, g_bx + GB_R, g_by + GB_R, GB_C_BALL);
-
+static void draw_hud(void)
+{
     gtext(4, 4, "SCORE", GB_C_TEXT, 1);
     gnum(34, 4, g_score, 3, GB_C_TEXT, 1);
     gtext(80, 4, "LIVES", GB_C_TEXT, 1);
     gnum(112, 4, g_lives, 1, GB_C_TEXT, 1);
+}
 
+static void draw_state_msg(void)
+{
     if (g_state == GB_READY)
         gtext(126, 140, "SPACE", GB_C_TEXT, 2);
     else if (g_state == GB_PAUSE)
@@ -485,19 +520,114 @@ static void game_draw(void)
     } else if (g_state == GB_WIN) {
         gtext(118, 108, "YOU WIN", GB_C_TEXT, 3);
         gtext(134, 132, "PRESS KEY", GB_C_TEXT, 1);
+    } else {
+        /* RUN 没有提示文字 */
     }
+}
+
+/* ------------------------------------------------------------------
+ * 画一帧
+ * ------------------------------------------------------------------ */
+static void game_draw(void)
+{
+    u32 r;
+    u32 c;
+    int x0;
+    int y0;
+
+    if (g_first_draw != 0u) {
+        /* gfx_init 已经清过屏, 第一帧只把砖块、HUD 和挡板画一遍 */
+        for (r = 0; r < GB_ROWS; r++) {
+            for (c = 0; c < GB_COLS; c++) {
+                if (g_brick[r * GB_COLS + c] == 0u)
+                    continue;
+                brick_rect(r, c, &x0, &y0);
+                gfill(x0, y0, x0 + GB_BRICK_W - 1, y0 + GB_BRICK_H - 1,
+                      g_brick_col[r]);
+            }
+        }
+        draw_hud();
+        draw_state_msg();
+        gfill(g_px, GB_PADDLE_Y, g_px + GB_PW - 1, GB_PADDLE_Y + GB_PH - 1, GB_C_PAD);
+        gfill(g_bx - GB_R, g_by - GB_R, g_bx + GB_R, g_by + GB_R, GB_C_BALL);
+
+        g_pad_prev   = g_px;
+        g_bx_prev    = g_bx;
+        g_by_prev    = g_by;
+        g_last_state = g_state;
+        g_last_score = g_score;
+        g_last_lives = g_lives;
+        g_first_draw = 0u;
+        g_hit_valid  = 0u;
+        return;
+    }
+
+    /* 没有移动也没有状态变化时不用重画, READY/PAUSE 不会每帧擦写挡板 */
+    if ((g_pad_prev == g_px) && (g_bx_prev == g_bx) && (g_by_prev == g_by) &&
+        (g_state == g_last_state) && (g_score == g_last_score) &&
+        (g_lives == g_last_lives) && (g_hit_valid == 0u))
+        return;
+
+    g_ndirty = 0;
+
+    /* 挡板和球的旧位置、新位置都要清掉 */
+    dirty_add(g_pad_prev, GB_PADDLE_Y,
+              g_pad_prev + GB_PW - 1, GB_PADDLE_Y + GB_PH - 1);
+    dirty_add(g_bx_prev - GB_R, g_by_prev - GB_R,
+              g_bx_prev + GB_R, g_by_prev + GB_R);
+    dirty_add(g_px, GB_PADDLE_Y,
+              g_px + GB_PW - 1, GB_PADDLE_Y + GB_PH - 1);
+    dirty_add(g_bx - GB_R, g_by - GB_R,
+              g_bx + GB_R, g_by + GB_R);
+
+    /* 打掉的砖块要清成背景; 状态变化时清提示文字区 */
+    if (g_hit_valid != 0u) {
+        dirty_add(g_hit_x0, g_hit_y0,
+                  g_hit_x0 + GB_BRICK_W - 1, g_hit_y0 + GB_BRICK_H - 1);
+        g_hit_valid = 0u;
+    }
+    if (g_state != g_last_state)
+        dirty_add(100, 100, 230, 145);
+
+    if ((g_score != g_last_score) || (g_lives != g_last_lives))
+        dirty_add(0, 0, 130, 12);
+
+    for (r = 0; r < g_ndirty; r++)
+        gfill(g_dirty[r].x0, g_dirty[r].y0, g_dirty[r].x1, g_dirty[r].y1,
+              GB_C_BG);
+
+    /* 被清掉区域里的砖块要补画回来, 否则球擦过砖块会留下缺口 */
+    for (r = 0; r < GB_ROWS; r++) {
+        for (c = 0; c < GB_COLS; c++) {
+            if (g_brick[r * GB_COLS + c] == 0u)
+                continue;
+            brick_rect(r, c, &x0, &y0);
+            if (dirty_hit(x0, y0, x0 + GB_BRICK_W - 1, y0 + GB_BRICK_H - 1))
+                gfill(x0, y0, x0 + GB_BRICK_W - 1, y0 + GB_BRICK_H - 1,
+                      g_brick_col[r]);
+        }
+    }
+
+    if ((g_score != g_last_score) || (g_lives != g_last_lives))
+        draw_hud();
+    if (g_state != g_last_state)
+        draw_state_msg();
+
+    gfill(g_px, GB_PADDLE_Y, g_px + GB_PW - 1, GB_PADDLE_Y + GB_PH - 1, GB_C_PAD);
+    gfill(g_bx - GB_R, g_by - GB_R, g_bx + GB_R, g_by + GB_R, GB_C_BALL);
+
+    g_pad_prev   = g_px;
+    g_bx_prev    = g_bx;
+    g_by_prev    = g_by;
+    g_last_state = g_state;
+    g_last_score = g_score;
+    g_last_lives = g_lives;
 }
 
 /* ------------------------------------------------------------------
  * 输入与主循环
  * ------------------------------------------------------------------ */
 
-static u32 game_now(void)
-{
-    if (g_use_irq != 0u)
-        return irq_ticks_get();
-    return millis();
-}
 
 /* 键盘事件. 结束画面下任意键退出 */
 static void game_key(int k)
@@ -533,22 +663,22 @@ static void game_key(int k)
 
 void game_breakout(void)
 {
-    u32 next;
-    u32 now;
     int k;
     int dx;
     int dy;
     u32 btn;
+    u32 vb;
+    u32 last_vb;
 
+    vga_init();                 /* 清掉字符层, 否则终端文字会压在游戏上 */
+    REG32(VGA_CURSOR) = (31u << 7);   /* 光标移出屏幕, 不在游戏上闪 */
     gfx_init();
+    gfx_clear();                      /* 再显式清一次帧缓冲, 不依赖上一次模式 */
     game_reset();
     g_need_exit = 0;
-    g_use_irq = (irq_ticks_get() != 0u) ? 1u : 0u;
 
     game_draw();
-
-    now  = game_now();
-    next = now + GB_FRAME_MS;
+    last_vb = (REG32(GFX_STATUS) & GFX_VBLANK) ? 1u : 0u;
 
     while (g_need_exit == 0) {
         for (;;) {
@@ -566,20 +696,19 @@ void game_breakout(void)
                 ball_launch();
         }
 
-        now = game_now();
-        if ((int)(now - next) < 0)
-            continue;
-
-        next += GB_FRAME_MS;
-        if ((int)(now - next) > 200)        /* 落后太多就跳帧, 不追 */
-            next = now + GB_FRAME_MS;
-
-        if (g_state == GB_READY) {
-            g_bx = g_px + GB_PW / 2;
-            g_by = GB_PADDLE_Y - GB_R - 1;
+        /* 以 VGA 场消隐的上升沿为帧节拍: 60Hz 固定, 且重画只占消隐的
+         * 前一小段, 不会和扫描线抢同一块挡板.
+         */
+        vb = (REG32(GFX_STATUS) & GFX_VBLANK) ? 1u : 0u;
+        if ((vb != 0u) && (last_vb == 0u)) {
+            if (g_state == GB_READY) {
+                g_bx = g_px + GB_PW / 2;
+                g_by = GB_PADDLE_Y - GB_R - 1;
+            }
+            game_update();
+            game_draw();
         }
-        game_update();
-        game_draw();
+        last_vb = vb;
     }
 
     gfx_mode_off();
@@ -648,7 +777,7 @@ void game_breakout_test(void)
             GCHECK(g_vx < 0, "bounce off right wall");
             g_bx = 160;
             g_vx = 0;
-            g_by = GB_R + 1;
+            g_by = GB_TOP + GB_R + 1;
             g_vy = -3;
             break;
 

@@ -33,6 +33,14 @@ static u32 g_dead;
 static u32 g_won;
 static u32 g_frames;     /* 重画计数, 写到数码管寄存器, testbench 用它判断一帧画完 */
 
+/* 串口镜像: 只发送变化的格子和光标标记, 避免每帧重发整张棋盘.
+ * 终端用 ANSI 光标定位, 行列从 1 开始; 棋盘只有 9x9, 80x24 的终端放得下.
+ */
+static u8  s_ser_cell[NCELL];
+static u32 s_ser_sel;
+static u8  s_ser_ready;
+static u8  s_ser_on;       /* 1 表示把棋盘镜像到串口 */
+
 /* 线性同余, 只用来选雷, 够随机也容易在 testbench 里复现 */
 static u32 mines_rnd(void)
 {
@@ -185,6 +193,82 @@ static void mines_puts_at(u32 row, u32 col, const char *s)
     }
 }
 
+/* ------------------------------------------------------------------
+ * 串口镜像
+ * ------------------------------------------------------------------ */
+
+static void mines_ser_uint(u32 v)
+{
+    char b[10];
+    u32  n = 0;
+
+    if (v == 0u) {
+        uart_putc('0');
+        return;
+    }
+    while (v != 0u) {
+        b[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (n != 0u)
+        uart_putc(b[--n]);
+}
+
+static void mines_ser_app(char *b, u32 *n, const char *s)
+{
+    while (*s != '\0')
+        b[(*n)++] = *s++;
+}
+
+static void mines_ser_app_u(char *b, u32 *n, u32 v)
+{
+    char t[10];
+    u32  k = 0;
+
+    if (v == 0u) {
+        b[(*n)++] = '0';
+        return;
+    }
+    while (v != 0u) {
+        t[k++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (k != 0u)
+        b[(*n)++] = t[--k];
+}
+
+static void mines_ser_goto(u32 row, u32 col)
+{
+    uart_putc('\x1b');
+    uart_putc('[');
+    mines_ser_uint(row + 1u);
+    uart_putc(';');
+    mines_ser_uint(col + 1u);
+    uart_putc('H');
+}
+
+static void mines_ser_puts_at(u32 row, u32 col, const char *s)
+{
+    mines_ser_goto(row, col);
+    while (*s != '\0') {
+        uart_putc(*s);
+        s++;
+    }
+}
+
+static char mines_cell_char(u32 i)
+{
+    if (g_cell[i] & C_FLAG)
+        return 'F';
+    if (!(g_cell[i] & C_OPEN))
+        return '#';
+    if (g_cell[i] & C_MINE)
+        return '*';
+    if (CNT(g_cell[i]) == 0u)
+        return ' ';
+    return (char)('0' + CNT(g_cell[i]));
+}
+
 static void mines_draw(void)
 {
     u32 r, c, i, flags = 0;
@@ -198,17 +282,7 @@ static void mines_draw(void)
         vga_put(ROW_TOP + r, 0, (char)('0' + r));
         for (c = 0; c < BW; c++) {
             i = r * BW + c;
-            if (g_cell[i] & C_FLAG) {
-                a = 'F';
-            } else if (!(g_cell[i] & C_OPEN)) {
-                a = '#';
-            } else if (g_cell[i] & C_MINE) {
-                a = '*';
-            } else if (CNT(g_cell[i]) == 0u) {
-                a = ' ';
-            } else {
-                a = (char)('0' + CNT(g_cell[i]));
-            }
+            a = mines_cell_char(i);
             vga_put(ROW_TOP + r, COL_TOP + c * 2u, a);
             vga_put(ROW_TOP + r, COL_TOP + c * 2u + 1u, ' ');
         }
@@ -219,6 +293,65 @@ static void mines_draw(void)
     for (i = 0; i < NCELL; i++)
         if (g_cell[i] & C_FLAG)
             flags++;
+
+    // 串口镜像: 第一帧发标题和整张棋盘, 之后只发变化的格子.
+    if (s_ser_on && !s_ser_ready) {
+        mines_ser_puts_at(0, 0, "MINES  9x9  10 mines");
+        mines_ser_puts_at(1, 0, "arrows move  ENTER open  F flag  R new  Q quit");
+        mines_ser_puts_at(2, 3, "0 1 2 3 4 5 6 7 8");
+        for (i = 0; i < NCELL; i++)
+            s_ser_cell[i] = 0xFFu;       /* 强制重发 */
+        s_ser_sel   = 0xFFFFFFFFu;
+        s_ser_ready = 1u;
+    }
+
+    if (s_ser_on) {
+        for (r = 0; r < BH; r++) {
+            for (c = 0; c < BW; c++) {
+                u32 sel_now;
+                u32 sel_old;
+
+                i       = r * BW + c;
+                a       = mines_cell_char(i);
+                sel_now = (i == g_sel) ? 1u : 0u;
+                sel_old = (i == s_ser_sel) ? 1u : 0u;
+                if ((a != (char)s_ser_cell[i]) || (sel_now != sel_old)) {
+                    /* 一个格子两列: 字符 + 选中标记, 一次定位写完 */
+                    mines_ser_goto(ROW_TOP + r, COL_TOP + c * 2u);
+                    uart_putc(a);
+                    uart_putc(sel_now ? '>' : ' ');
+                    s_ser_cell[i] = (u8)a;
+                }
+            }
+        }
+        s_ser_sel = g_sel;
+
+        {
+        char sbuf[64];
+        u32  sn = 0;
+
+        mines_ser_app(sbuf, &sn, "moves: ");
+        mines_ser_app_u(sbuf, &sn, g_moves);
+        mines_ser_app(sbuf, &sn, "  flags: ");
+        mines_ser_app_u(sbuf, &sn, flags);
+        mines_ser_app(sbuf, &sn, "/10  sel: ");
+        mines_ser_app_u(sbuf, &sn, g_sel / BW);
+        mines_ser_app(sbuf, &sn, ",");
+        mines_ser_app_u(sbuf, &sn, g_sel % BW);
+        while (sn < 58u)
+            sbuf[sn++] = ' ';
+        sbuf[sn] = '\0';
+        mines_ser_puts_at(13, 0, sbuf);
+        }
+
+        mines_ser_goto(14, 0);
+        if (g_dead)
+            mines_ser_puts_at(14, 0, "BOOM!  R to restart     ");
+        else if (g_won)
+            mines_ser_puts_at(14, 0, "You win!  R to restart  ");
+        else
+            mines_ser_puts_at(14, 0, "                        ");
+    }
 
     vga_set_cursor(13, 0);
     puts("moves: ");
@@ -252,13 +385,20 @@ static u32 mines_wait_key(void)
     }
 }
 
-void mines_run(u32 seed)
+void mines_run(u32 seed, u32 serial)
 {
     u32 key;
 
     g_seed   = (seed == 0u) ? 1u : seed;
     g_frames = 0u;
+    s_ser_on    = (serial != 0u) ? 1u : 0u;
+    s_ser_ready = 0u;
     vga_init();
+    if (!s_ser_on) {
+        const char *hint = "mines: board is VGA-only, use 'mines s' to mirror over serial\n";
+        while (*hint != '\0')
+            uart_putc(*hint++);
+    }
     mines_new();
 
     for (;;) {

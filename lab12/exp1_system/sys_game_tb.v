@@ -13,7 +13,7 @@
 //   5. 真正进入 breakout 图形游戏: 右方向键和串口鼠标都能移动挡板,
 //      空格发球后球向上运动, Q 退出后图形模式关闭、终端恢复.
 //
-// 仿真时间约 130ms, Vivado 里把仿真时长改到 250ms 以上; testbench 内部
+// 仿真时间约 100ms, Vivado 里把仿真时长改到 250ms 以上; testbench 内部
 // 超时保护 250ms.
 //
 // 用 iverilog 跑 (要在 exp1_system 目录, $readmemh 的初始化文件在旁边):
@@ -106,7 +106,7 @@ module sys_game_tb;
         end
     endtask
 
-    // 等挡板走到 want 附近. 游戏每 16ms 才重画一帧, 固定延时采样会和
+    // 等挡板走到 want 附近. 游戏每个场消隐才重画一帧, 固定延时采样会和
     // 重画赛跑, 所以轮询帧缓冲直到到位或超时.
     task wait_paddle;
         input integer want;
@@ -420,11 +420,29 @@ module sys_game_tb;
         wait_paddle(140);
         $display("[%0t] 图形模式, 挡板初始位置 140", $time);
 
+        // 增量重画的第一帧: 砖块、砖缝、挡板都必须画对
+        if (fb_pix(16, 34) !== 8'd1) begin
+            errors = errors + 1;
+            $display("MISMATCH brick(0,0) color %0d, want 1", fb_pix(16, 34));
+        end
+        if (fb_pix(304, 82) !== 8'd5) begin
+            errors = errors + 1;
+            $display("MISMATCH brick(4,9) color %0d, want 5", fb_pix(304, 82));
+        end
+        if (fb_pix(31, 34) !== 8'd0) begin
+            errors = errors + 1;
+            $display("MISMATCH brick gap color %0d, want 0", fb_pix(31, 34));
+        end
+
         // 右方向键 E0 74: 挡板右移 6 像素
         ps2_send(8'hE0);
         type_key(8'h74);
         wait_paddle(146);
         $display("[%0t] 右键把挡板移到 146", $time);
+        if (fb_pix(142, 222) !== 8'd0) begin
+            errors = errors + 1;
+            $display("MISMATCH old paddle pixel %0d still set", fb_pix(142, 222));
+        end
 
         // 串口鼠标 dx=+40: 挡板再右移 40 像素
         uart_send(8'h1B);

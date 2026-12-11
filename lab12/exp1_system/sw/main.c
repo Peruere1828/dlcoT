@@ -683,11 +683,22 @@ static void run_command(char *s)
             history_dump();
     } else if (streq(name, "mines")) {
         u32 sd = millis() | 1u;
+        u32 ser = 0u;
+        char *ma = arg;
 
-        if ((*arg != '\0') && !parse_num(arg, &sd))
+        /* mines s [seed] / mines serial [seed]: 把棋盘镜像到串口 */
+        if (streq(ma, "s") || streq(ma, "serial")) {
+            ser = 1u;
+            while (*ma != '\0')            /* 指向末尾, 下面按不带种子处理 */
+                ma++;
+        } else if ((ma[0] == 's') && (ma[1] == ' ')) {
+            ser = 1u;
+            ma  = skip_space(ma + 1);
+        }
+        if ((*ma != '\0') && !parse_num(ma, &sd))
             puts("mines: bad seed\n");
         else
-            mines_run(sd);
+            mines_run(sd, ser);
     } else if (streq(name, "clear")) {
         vga_init();
     } else {
