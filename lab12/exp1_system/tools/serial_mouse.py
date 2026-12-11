@@ -11,8 +11,13 @@ dy 为正表示向下. 硬件解析这 6 个字节后就从键盘 FIFO 的输入
 
 事件来源默认是 Linux 的 /dev/input/mice, 每次 3 字节: 按键、dx、dy,
 dy 按 Linux 的约定正数表示向上, 脚本默认把它翻成屏幕的向下为正, 需要
-保留 Linux 方向时加 --invert-y. 连续的小幅移动会先累加成一个报文再发, 减少
-串口负载; 按键状态变化时立即补发一个报文, 让按键不滞后.
+保留 Linux 方向时加 --invert-y. 连续的小幅移动按 2ms 一次发出, 不再攒到
+10ms 才发, 否则 60Hz 游戏会看到一批一批的位移, 显得卡顿; 按键状态变化时
+立即补发一个报文.
+
+Windows 用光标位置轮询, 不依赖 /dev/input/mice:
+    python tools\\serial_mouse.py --port COM6
+    python tools\\serial_mouse.py --port COM6 --scale 2
 
 用法:
     python3 tools/serial_mouse.py --port /dev/ttyUSB0
@@ -28,11 +33,12 @@ import os
 import select
 import struct
 import sys
+import time
 
 HEAD = b"\x1b[M"
 DELTA_MIN = -128
 DELTA_MAX = 127
-IDLE_FLUSH = 0.010          # 10ms 没有新事件就把累积的增量发出去
+IDLE_FLUSH = 0.002          # 没有新事件时最多积压 2ms 就发出去
 READ_CHUNK = 3 * 64
 
 
@@ -152,6 +158,69 @@ def emit(pkt, args, ser):
         ser.write(pkt)
 
 
+def run_windows(args, ser, pk):
+    """Windows: 用 GetCursorPos 轮询相对位移, 用 GetAsyncKeyState 取按键.
+
+    先取绝对坐标再和上一次相减, 把 y 轴翻成向上为正, 再交给 Packetizer.
+    串口终端和鼠标脚本不能同时占用同一个 COM 口, 玩鼠标时先关掉终端.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    pt = POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        print("serial_mouse: GetCursorPos 失败", file=sys.stderr)
+        return 1
+
+    last_x, last_y = pt.x, pt.y
+    print("serial_mouse: Windows 光标 -> %s%s @115200, scale=%g%s"
+          % (args.port, " (dry run)" if args.dry_run else "",
+             args.scale, ", invert-y" if args.invert_y else ""))
+
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
+
+    try:
+        while True:
+            time.sleep(0.002)
+            if not user32.GetCursorPos(ctypes.byref(pt)):
+                continue
+            dx = pt.x - last_x
+            dy = last_y - pt.y          # Windows 向下为正, 翻成向上为正
+            last_x, last_y = pt.x, pt.y
+
+            btn = 0
+            if int(user32.GetAsyncKeyState(0x01)) & 0x8000:
+                btn |= 1                     # 左键
+            if int(user32.GetAsyncKeyState(0x02)) & 0x8000:
+                btn |= 2                     # 右键
+            if int(user32.GetAsyncKeyState(0x04)) & 0x8000:
+                btn |= 4                     # 中键
+
+            if (dx != 0) or (dy != 0) or (btn != pk.btn):
+                for pkt in pk.push(btn, dx, dy):
+                    emit(pkt, args, ser)
+            # 每 2ms 把累计位移发出去, 不再等 10ms 空闲, 减少输入延迟
+            for pkt in pk.flush():
+                emit(pkt, args, ser)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            ctypes.windll.winmm.timeEndPeriod(1)
+        except Exception:
+            pass
+
+    return 0
+
+
 def run(args):
     if args.scale <= 0.0:
         print("serial_mouse: --scale 必须大于 0", file=sys.stderr)
@@ -167,19 +236,44 @@ def run(args):
         except ImportError:
             print("serial_mouse: 需要 pyserial: pip install pyserial", file=sys.stderr)
             return 1
-        ser = serial.Serial(args.port, 115200, timeout=0)
+        try:
+            ser = serial.Serial(args.port, 115200, timeout=0)
+        except Exception as exc:
+            print("serial_mouse: 打不开 %s: %s" % (args.port, exc), file=sys.stderr)
+            print("serial_mouse: 串口终端可能还占着这个口, 先关闭终端再试",
+                  file=sys.stderr)
+            return 1
+
+    pk = Packetizer(scale=args.scale, invert_y=args.invert_y)
+
+    backend = args.backend
+    if backend == "auto":
+        backend = "windows" if os.name == "nt" else "linux"
+    if (backend == "windows") and (os.name != "nt"):
+        print("serial_mouse: --backend windows 只能在 Windows 上运行",
+              file=sys.stderr)
+        if ser is not None:
+            ser.close()
+        return 1
+    if backend == "windows":
+        try:
+            return run_windows(args, ser, pk)
+        finally:
+            if ser is not None:
+                ser.close()
 
     try:
         fd = os.open(args.device, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as exc:
         print("serial_mouse: 打不开 %s: %s" % (args.device, exc), file=sys.stderr)
+        if ser is not None:
+            ser.close()
         return 1
 
     print("serial_mouse: %s -> %s%s @115200, scale=%g%s"
           % (args.device, args.port, " (dry run)" if args.dry_run else "",
              args.scale, ", invert-y" if args.invert_y else ""))
 
-    pk = Packetizer(scale=args.scale, invert_y=args.invert_y)
     leftover = b""
 
     try:
@@ -193,6 +287,10 @@ def run(args):
                     btn, dx, dy = struct.unpack("bbb", data[i:i + 3])
                     for pkt in pk.push(btn, dx, dy):
                         emit(pkt, args, ser)
+                # 每读一批就发出去, 不等到空闲, 否则 60Hz 游戏会看到
+                # 一串按 10ms 分批的位移.
+                for pkt in pk.flush():
+                    emit(pkt, args, ser)
             else:
                 for pkt in pk.flush():
                     emit(pkt, args, ser)
@@ -210,8 +308,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description="把主机鼠标转成 FPGA 串口鼠标报文 1B 5B 4D btn dx dy")
     ap.add_argument("--port", help="串口设备, 例如 /dev/ttyUSB0 或 COM3")
+    ap.add_argument("--backend", choices=["auto", "linux", "windows"],
+                    default="auto",
+                    help="事件来源: Linux /dev/input/mice 或 Windows 光标轮询, 默认自动")
     ap.add_argument("--device", default="/dev/input/mice",
-                    help="相对鼠标事件设备, 默认 /dev/input/mice")
+                    help="Linux 相对鼠标事件设备, 默认 /dev/input/mice")
     ap.add_argument("--scale", type=float, default=1.0,
                     help="灵敏度倍数, 默认 1.0")
     ap.add_argument("--invert-y", action="store_true",
