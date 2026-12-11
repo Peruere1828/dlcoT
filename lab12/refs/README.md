@@ -12,6 +12,7 @@
 | `04_软件工具链与示例程序.md` | `software.zip` | RISC-V C 编译流程、Makefile、链接脚本、Hello World |
 | `05_系统扩展指导.md` | `labextend-ai.zip`、`labextend.pdf` | 扩展指导书正文 |
 | `06_lab12指导书要点.md` | `lab12.pdf` | 手册正文按章节整理：硬件、软件、调试、验收 |
+| `(2026-06-23)从零开始制作一个属于你自己的GPU _ 基于FPGA的图形加速器实现原理_DBinary.md` | 知乎文章，作者 DBinary | Zynq7020 上的固定管线图形加速器：AXI/VDMA、DDR 帧缓冲、三角形光栅化与 AlphaBlend，3D 扩展时对照 |
 | `assets/` | 上述 docx 与 zip | 图片：ASCII 表、DB9、FT2232 接线、PWM 波形、参考 Block Design |
 
 ## 阅读顺序
@@ -22,6 +23,7 @@
 4. `03`：需要参考 VGA、键盘、AXI、DDR、QSPI 时查。
 5. `01`、`02`：做串口调试和音频扩展时查。
 6. `05`：规划加分项时查。
+7. `PLAN_3D.md` 与知乎那篇 GPU 文章：做 3D 图形扩展时对照，架构差异见 `PLAN_3D.md` 1.1。
 
 ## 出处与可信度
 
@@ -29,6 +31,7 @@
 - `03` 的原始工程是 2021 级的 n4-riscv，CPU 是 RV64，板级工程的 Block Design 还带有 2019.1 的版本痕迹。它只能作为接口和参数参考，不能直接综合。
 - `04` 的 Makefile 与 `sections.ld` 直接来自课程示例，地址约定与 `lab12.pdf` 一致。
 - `05` 是 `labextend.pdf` 的 Markdown 版本，内容和 PDF 一致。
+- 知乎 GPU 文章是网络资料的本地整理，站内搜索链接已移除，公式分隔符已统一；图片保留原站地址，离线打开可能需要网络。原文地址保留在文件头，工程代码在 PainterEngine 仓库的 `platform/fpga_gpu` 目录。
 
 ## 图片
 
