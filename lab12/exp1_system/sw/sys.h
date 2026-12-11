@@ -143,6 +143,7 @@
 #define LINE_MAX    79u
 
 typedef unsigned int  u32;
+typedef unsigned short u16;
 typedef unsigned char u8;
 
 /* 所有 MMIO 访问必须经过 volatile, 否则 -O2 下轮询会被优化掉 */

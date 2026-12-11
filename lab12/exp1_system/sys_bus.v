@@ -4,11 +4,12 @@
 // 数据总线译码与外设寄存器
 //
 // 数据存储器、字符显存、键盘 FIFO、LED/调试寄存器、串口控制寄存器、图形
-// 寄存器、鼠标寄存器、中断控制器都挂在这条总线上. 外设寄存器写在时钟下降
+// 寄存器、GPU 寄存器、鼠标寄存器、中断控制器都挂在这条总线上. 外设寄存器写在时钟下降
 // 沿, 读是组合逻辑, 由 MEM 级的 dmemaddr 直接译码, 下一个下降沿被 WB 采样.
 //
 // 字符显存在 sys_video.v 里 (VGA 读端口和字模在一起), 这里只送写口和地址.
-// 图形帧缓冲在 sys_video.v 的 sys_gfx 里, 这里只产生写选通.
+// 图形帧缓冲在 sys_video.v 的 sys_gfx 里, GPU 帧缓冲在 sys_gpu.v 里,
+// 这里只产生写选通.
 // ----------------------------------------------------------------------
 module sys_bus #(
     parameter [8*255:0] DMEM_INIT_FILE = "main_d.hex"
@@ -36,6 +37,21 @@ module sys_bus #(
     input  wire [31:0] gfx_ctrl_val,
     input  wire [31:0] gfx_pal_val,
     input  wire [31:0] gfx_status_val,
+    // GPU 寄存器与命令 FIFO
+    output wire        gpu_cmd_wr,
+    output wire [31:0] gpu_cmd_data,
+    output wire        gpu_fence_wr,
+    output wire [31:0] gpu_fence_data,
+    output wire        gpu_stats_wr,
+    output wire [3:0]  gpu_stats_idx,
+    output wire        gpu_ctrl_wr,
+    output wire [31:0] gpu_ctrl_data,
+    input  wire [31:0] gpu_status_val,
+    input  wire [31:0] gpu_fence_val,
+    input  wire [31:0] gpu_stats_val,
+    input  wire [31:0] gpu_vsync_val,
+    input  wire [31:0] gpu_frame_cycles_val,
+    input  wire [31:0] gpu_ctrl_val,
     // 键盘
     input  wire [7:0]  kbd_ch,
     input  wire        kbd_push,
@@ -106,7 +122,15 @@ module sys_bus #(
                       ADDR_FB_BASE = 32'h00B0_0000,
                       ADDR_PIC_PEND= 32'h00D0_0000,
                       ADDR_PIC_MASK= 32'h00D0_0004,
-                      ADDR_PIC_ACK = 32'h00D0_0008;
+                      ADDR_PIC_ACK = 32'h00D0_0008,
+                      ADDR_GPU_CMD = 32'h00E0_0000,
+                      ADDR_GPU_ST  = 32'h00E0_0004,
+                      ADDR_GPU_FENCE=32'h00E0_0008,
+                      ADDR_GPU_SIDX= 32'h00E0_000C,
+                      ADDR_GPU_SDAT= 32'h00E0_0010,
+                      ADDR_GPU_VSYNC=32'h00E0_0014,
+                      ADDR_GPU_CYC = 32'h00E0_0018,
+                      ADDR_GPU_CTRL= 32'h00E0_001C;
 
     localparam [31:0] FB_BYTES = 32'd76800;
 
@@ -146,6 +170,15 @@ module sys_bus #(
     assign gfx_waddr   = addr[17:0];
     assign gfx_wdata   = datain;
     assign gfx_wop     = memop;
+
+    assign gpu_cmd_wr     = we & (addr == ADDR_GPU_CMD);
+    assign gpu_cmd_data   = datain;
+    assign gpu_fence_wr   = we & (addr == ADDR_GPU_FENCE);
+    assign gpu_fence_data = datain;
+    assign gpu_stats_wr   = we & (addr == ADDR_GPU_SIDX);
+    assign gpu_stats_idx  = datain[3:0];
+    assign gpu_ctrl_wr    = we & (addr == ADDR_GPU_CTRL);
+    assign gpu_ctrl_data  = datain;
 
     // 音频写口: sys_audio 在 100MHz 域自己锁存, 这里同时保留一份影子
     // 寄存器供 CPU 读回, 读回值不跨时钟域.
@@ -457,6 +490,14 @@ module sys_bus #(
                 ADDR_AUD_ST:    dataout = {16'b0, aud_st_s};
                 ADDR_PIC_PEND:  dataout = pic_pend;
                 ADDR_PIC_MASK:  dataout = pic_mask;
+                ADDR_GPU_CMD:   dataout = 32'b0;
+                ADDR_GPU_ST:    dataout = gpu_status_val;
+                ADDR_GPU_FENCE: dataout = gpu_fence_val;
+                ADDR_GPU_SIDX:  dataout = {28'b0, gpu_stats_idx};
+                ADDR_GPU_SDAT:  dataout = gpu_stats_val;
+                ADDR_GPU_VSYNC: dataout = gpu_vsync_val;
+                ADDR_GPU_CYC:   dataout = gpu_frame_cycles_val;
+                ADDR_GPU_CTRL:  dataout = gpu_ctrl_val;
                 default:      dataout = 32'b0;
             endcase
         end

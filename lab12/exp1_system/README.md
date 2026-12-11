@@ -1,6 +1,6 @@
 # exp1_system
 
-lab12 计算机系统工程：RV32IM CPU + M 模式中断 + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台、硬件加载器和串口鼠标。图形层上有一个用键盘和鼠标玩的打砖块。总体设计见 `../PLAN.md`。
+lab12 计算机系统工程：RV32IM CPU + M 模式中断 + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台、硬件加载器和串口鼠标。图形层上有一个用键盘和鼠标玩的打砖块，另有一个 320×240 RGB565 的 GPU 图形子系统。总体设计见 `../PLAN.md`，3D 规划见 `../PLAN_3D.md`。
 
 ## 1. 构建文件清单
 
@@ -12,6 +12,7 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `rv32ip.v` | RV32IM 五段流水线 CPU，M 扩展乘除法、M 模式 CSR、同步异常和机器外部中断 |
 | `sys_bus.v` | 64KB 数据存储器、总线译码、键盘 FIFO、显存与图形写选通、外设寄存器 |
 | `sys_video.v` | 640×480 VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
+| `sys_gpu.v` | GPU 命令 FIFO、清屏、实心三角形、RGB565 帧缓冲、扫描输出与统计 |
 | `sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
 | `sys_serial.v` | 115200 串口收发、字节转键盘控制码、硬件加载器 |
 | `sys_audio.v` | 双通道正弦波、包络、48kHz 采样与 8 位 PWM，开漏音频输出 |
@@ -57,6 +58,20 @@ set_property generic {
 
 路径换成你工程里四个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
 
+### 1.2 非工程模式一键构建
+
+`tools/board_build.tcl` 不做工程文件，直接从源码目录读入 8 个 RTL 和 XDC，综合、实现、布线、出比特流，同时把四个初始化文件复制到输出目录，所以不用改顶层参数：
+
+```bash
+vivado -mode batch -nojournal -nolog \
+  -source exp1_system/tools/board_build.tcl \
+  -tclargs D:/Code/dlcoT/lab12/exp1_system D:/Code/vivado/build
+```
+
+输出目录里得到 `sys_top.bit`、`timing.rpt`、`util.rpt`、`drc.rpt`。每次都是干净的一次性流程，不会有坏 checkpoint 或增量综合库残留。
+
+`tools/bisect_synth.tcl` 用来定位综合崩溃：只综合一个模块，语法是 `-tclargs <模块名> ?<sys_video 文件>?`，可以逐个模块跑，崩了也不会影响下一个。
+
 仿真用的 testbench 不需要加入工程：
 
 | 文件 | 作用 |
@@ -65,6 +80,7 @@ set_property generic {
 | `tests/csr_tb.v` | CPU 级 CSR、ecall/ebreak、非法指令、非对齐访存和外部中断自检 |
 | `tests/sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口、图形、PIC 与鼠标寄存器 |
 | `tests/gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
+| `tests/gpu_tb.v` | GPU 自检，覆盖异步命令 FIFO、CLEAR、实心三角形、统计、fence 与 RGB565 扫描输出 |
 | `tests/audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
 | `tests/sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
 | `tests/mines_serial_tb.v` | 全系统自检，串口发 `mines s 7`，检查 ANSI 棋盘和退出 |
@@ -308,7 +324,7 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | :--- | ---: | :--- | :--- |
 | `0x0000_0000` | 64 KiB | 指令存储器 16K 字 | 取指，只读 |
 | `0x0010_0000` | 64 KiB | 数据存储器 16K 字，索引 `addr[15:2]` | `lb/lbu/lh/lhu/lw`、`sb/sh/sw` |
-| `0x0020_0000` | 4 KiB | 字符显存 32 行 × 128 列，按字节 | 写，读回用于调试 |
+| `0x0020_0000` | 4 KiB | 字符显存 32 行 × 128 列，按字节 | 写，读回固定为 0 |
 | `0x0021_0000` | 4 B | 显示起始行 `top_row` | 写 |
 | `0x0021_0004` | 4 B | 光标 `{物理行[4:0], 列[6:0]}`，硬件换算成屏幕行 | 写 |
 | `0x0030_0000` | 4 B | 键盘数据，低 8 位 ASCII | 读，不出队 |
@@ -337,10 +353,31 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 | `0x00D0_0000` | 4 B | 中断挂起：bit0 定时器，bit1 键盘，bit2 鼠标，bit3 串口 | 读，无副作用 |
 | `0x00D0_0004` | 4 B | 中断屏蔽，位定义同上，复位为 0 | 读/写 |
 | `0x00D0_0008` | 4 B | 中断应答，写 1 清定时器和串口的粘滞位 | 写 |
+| `0x00E0_0000` | 4 B | GPU 命令字，高 8 位 opcode | 写 |
+| `0x00E0_0004` | 4 B | GPU 状态：bit0 FIFO 满，bit1 忙碌，bit2 帧结束，bit3 阴影 | 读 |
+| `0x00E0_0008` | 4 B | GPU fence 帧号，写目标，读到已完成 | 读/写 |
+| `0x00E0_000C` | 4 B | GPU 统计项编号，写低 4 位 | 写 |
+| `0x00E0_0010` | 4 B | GPU 统计值 | 读 |
+| `0x00E0_0014` | 4 B | 场同步计数 | 读 |
+| `0x00E0_0018` | 4 B | 上一帧 100MHz 周期数 | 读 |
+| `0x00E0_001C` | 4 B | GPU 控制：bit0 显示使能 | 读/写 |
 
 `0x0020_0000` 与 `0x0021_0000` 的高 12 位相同，所以显存按 `addr[31:16]` 译码，寄存器按整字地址精确比较。
 
 图形帧缓冲的写口按 `dmemop` 支持 `sb`、`sh`、`sw`。游戏的全屏填充用 `sw` 一次写四个像素；写口仍然是“一个地址 + 一个数据 + 4 位字节使能”的写法，Vivado 才能推断成 Block RAM。
+
+## 4.1 GPU 图形子系统
+
+`gpu` 命令打开 320×240 RGB565 的 GPU 帧缓冲，硬件按 2 倍放大扫描到 640×480，字符层继续叠加在上面。这一阶段 GPU 支持清屏和屏幕空间实心三角形，用来验证命令 FIFO、光栅、帧缓冲和扫描输出整条通路；顶点变换、Z-buffer、纹理和阴影按 `../PLAN_3D.md` 的后续阶段加入。
+
+| 命令 | 内容 |
+| :--- | :--- |
+| `gpu`、`gpu demo` | 两个旋转三角形，约 5 秒后打印帧率与统计 |
+| `gpu off` | 关闭 GPU 显示，回到字符模式 |
+
+GPU 命令写在 `0x00E0_0000`，高 8 位是 opcode：`0x01` 清屏后跟一个 RGB565 颜色字，`0x02` 三角形后跟 `{y0,x0}`、`{y1,x1}`、`{y2,x2}`、颜色四个字，`0x03` 是 `PRESENT`。命令经 16 项异步 FIFO 从 25MHz 的 CPU 时钟域送到 100MHz 的 GPU 时钟域。`GPU_STATUS` bit0 是 FIFO 满，bit1 是忙碌，bit2 是帧结束；`GPU_FENCE` 写帧号，读回该帧号表示命令已经执行完；`GPU_STATS_IDX` 选择统计项，`GPU_STATS_DAT` 读值，统计项 0 到 4 依次是上一帧 GPU 忙碌周期数、三角形数、像素数、FIFO 溢出次数和命令字数。
+
+字符显存仍在 CPU 时钟域写、在像素时钟域读，读出后用一级寄存器采样再查字模；图形和 GPU 通路同步补了一拍，文字与画面仍然对齐。
 
 中断控制器只有三个寄存器：PEND、MASK、ACK。定时器和串口的挂起位是粘滞的，键盘和鼠标是电平，键盘弹出 FIFO、鼠标写 `MOUSE_ACK` 后自然撤销。`irq_ext = |(PEND & MASK)`，软件在陷阱处理程序里读 PEND 分派。
 
@@ -400,10 +437,10 @@ make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
 
 ## 7. 仿真
 
-十一个 testbench 都在 `tests/` 目录下，可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量（下面的命令都在 `exp1_system` 目录下执行，RTL 和 `main.hex` 等初始化文件按这个目录解析）：
+十二个 testbench 都在 `tests/` 目录下，可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量（下面的命令都在 `exp1_system` 目录下执行，RTL 和 `main.hex` 等初始化文件按这个目录解析）：
 
 ```bash
-RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v"
+RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_gpu.v sys_keyboard.v sys_serial.v sys_audio.v"
 ```
 
 ```bash
@@ -436,6 +473,11 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s gfx_tb -o /tmp/gfx.out $RTL tests/gfx_tb.v && vvp /tmp/gfx.out"
+
+# GPU 命令、清屏、三角形与扫描输出, 约 1ms 仿真时间
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s gpu_tb -o /tmp/gpu.out sys_gpu.v tests/gpu_tb.v && vvp /tmp/gpu.out"
 
 # 音频, 约 45ms 仿真时间
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \

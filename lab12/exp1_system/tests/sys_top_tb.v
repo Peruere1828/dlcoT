@@ -580,7 +580,7 @@ module sys_top_tb;
 
         expect_row(25, 6, "> help");
         expect_row(26, 66, "cmds: hello time fib irq mouse bench breakout calc mem echo led sw");
-        expect_row(27, 62, "mines gfx history clear help; audio: beep note piano music vol");
+        expect_row(27, 66, "mines gfx gpu history clear help; audio: beep note piano music vol");
         expect_row(28, 2, "> ");
 
         // ---------------- 上下方向键调历史 ----------------

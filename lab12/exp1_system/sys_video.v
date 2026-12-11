@@ -10,8 +10,9 @@
 // 图形层是 320x240、8 位索引色, 每像素放大成 2x2, 调色板 256 项 RGB444.
 // 字符层叠在图形层上面: 字模点亮的像素一律是白色, 其余像素显示图形颜色.
 //
-// 帧缓冲是 Block RAM, 读口相对像素坐标延迟两拍; 字模通路也延迟两拍,
-// 保证文字和图形对齐.
+// 字符显存在 cpu_clk 写、在 pclk 读出后寄存, 图形帧缓冲是 Block RAM.
+// 字符读数据、图形调色板和 GPU 扫描各自再补一拍, 三条通路相对像素坐标
+// 统一延迟三拍, 文字和画面才能对齐.
 // ----------------------------------------------------------------------
 module sys_video #(
     parameter [8*255:0] FONT_FILE = "vga_font.txt"
@@ -39,6 +40,13 @@ module sys_video #(
     output wire [31:0] gfx_pal_val,
     output wire [31:0] gfx_status_val,
     output wire        gfx_mode,
+    // GPU 像素输入与扫描坐标输出
+    input  wire [11:0] gpu_rgb,
+    input  wire        gpu_mode,
+    output wire [9:0]  vga_h_addr,
+    output wire [9:0]  vga_v_addr,
+    output wire        vga_vblank,
+    output wire        vga_vsync,
     // VGA 输出
     output wire        vga_hs,
     output wire        vga_vs,
@@ -73,20 +81,17 @@ module sys_video #(
     // 字符显存与字模
     // ------------------------------------------------------------------
 
+    // 字符显存在 cpu_clk 写, 读出后由 pclk 寄存器采样. 读本身是异步的,
+    // 长路径由后面的 disp_char 寄存器切断, 不需要 Block RAM. CPU 不读字符
+    // 显存, 读回值固定为 0.
     (* ram_style = "distributed" *) reg [7:0] charmem [0:4095];
 
-    // 上电后显存为空白字符(0 的字模是空), 软件再按需要清屏
-    integer ci;
-    initial begin
-        for (ci = 0; ci < 4096; ci = ci + 1)
-            charmem[ci] = 8'h00;
-    end
-
-    always @(negedge clk)
+    // 软件启动时会把整屏写成 0, 这里不用 initial 初始化.
+    always @(posedge clk)
         if (char_we)
             charmem[char_waddr] <= char_wdata;
 
-    assign char_rdata = charmem[char_waddr];
+    assign char_rdata = 8'h00;
 
     wire [4:0] v_row  = vga_v[8:4];      // 0~29
     wire [3:0] v_line = vga_v[3:0];      // 字符内行号 0~15
@@ -95,14 +100,28 @@ module sys_video #(
     wire [5:0] row_sum   = {1'b0, top_row} + {1'b0, v_row};
     wire [4:0] disp_phys = row_sum[4:0];
 
-    wire [7:0] vga_char = charmem[{disp_phys, char_col}];
+    reg [7:0] disp_char;
+    reg [3:0] disp_line;
+    reg [3:0] disp_pix_col;
 
-    // 字模 ROM: 地址 {ASCII, 行号}, 每行 12 bit, bit0 为最左侧点
+    // 显存读出保持组合, 不要写成在 pclk 时钟块里直接索引存储器. 后者会让
+    // Vivado 尝试把 disp_char 当作这个分布式 RAM 的同步读寄存器, 而它的
+    // 写时钟是 cpu_clk, 两个时钟对不上.
+    wire [7:0] char_q = charmem[{disp_phys, char_col}];
+
+    always @(posedge pclk) begin
+        disp_char    <= char_q;
+        disp_line    <= v_line;
+        disp_pix_col <= pix_col;
+    end
+
+    // 字模 ROM: 地址 {ASCII, 行号}, 每行 12 bit, bit0 为最左侧点.
+    // 读是组合的, Vivado 只能把它做成分布式 ROM; 如果多一拍, 文字和图形就错位.
     reg [11:0] font_rom [0:4095];
     initial $readmemh(FONT_FILE, font_rom);
 
-    wire [11:0] font_row = font_rom[{vga_char, v_line}];
-    wire        font_bit = font_row[pix_col];
+    wire [11:0] font_row = font_rom[{disp_char, disp_line}];
+    wire        font_bit = font_row[disp_pix_col];
 
     // 光标: 约 1.5Hz 闪烁的下划线
     reg [25:0] blink_cnt;
@@ -149,40 +168,67 @@ module sys_video #(
     );
 
     // ------------------------------------------------------------------
-    // 像素合成: 字模通路与帧缓冲读口同样延迟两拍
+    // 像素合成
+    //
+    // 字符显存改成 pclk 域寄存器读以后, 字符通路相对像素坐标延迟三拍:
+    // 显存读(1) + 字模选择(2) + 两级寄存(3). 图形通路同步补一拍, 保证
+    // 文字和图形对齐.
     // ------------------------------------------------------------------
 
-    reg t1_valid, t1_hs, t1_vs, t1_font, t1_cursor, t1_col_ok;
-    reg t2_valid, t2_hs, t2_vs, t2_font, t2_cursor, t2_col_ok;
+    reg [11:0] gfx_rgb_d;
+    always @(posedge pclk) begin
+        if (pclk_reset)
+            gfx_rgb_d <= 12'd0;
+        else
+            gfx_rgb_d <= gfx_rgb;
+    end
+
+    reg s1_valid, s1_hs, s1_vs, s1_cursor, s1_col_ok;
+    reg s2_valid, s2_hs, s2_vs, s2_cursor, s2_col_ok;
+    reg s3_valid, s3_hs, s3_vs, s3_cursor, s3_col_ok;
+    reg s1_font, s2_font;
+
+    wire pix_valid = s3_valid;
 
     always @(posedge pclk) begin
         if (pclk_reset) begin
-            t1_valid  <= 1'b0;
-            t1_hs     <= 1'b0;
-            t1_vs     <= 1'b0;
-            t1_font   <= 1'b0;
-            t1_cursor <= 1'b0;
-            t1_col_ok <= 1'b0;
-            t2_valid  <= 1'b0;
-            t2_hs     <= 1'b0;
-            t2_vs     <= 1'b0;
-            t2_font   <= 1'b0;
-            t2_cursor <= 1'b0;
-            t2_col_ok <= 1'b0;
+            s1_valid  <= 1'b0;
+            s1_hs     <= 1'b0;
+            s1_vs     <= 1'b0;
+            s1_cursor <= 1'b0;
+            s1_col_ok <= 1'b0;
+            s1_font   <= 1'b0;
+            s2_valid  <= 1'b0;
+            s2_hs     <= 1'b0;
+            s2_vs     <= 1'b0;
+            s2_cursor <= 1'b0;
+            s2_col_ok <= 1'b0;
+            s2_font   <= 1'b0;
+            s3_valid  <= 1'b0;
+            s3_hs     <= 1'b0;
+            s3_vs     <= 1'b0;
+            s3_cursor <= 1'b0;
+            s3_col_ok <= 1'b0;
         end else begin
-            t1_valid  <= valid;
-            t1_hs     <= hsync;
-            t1_vs     <= vsync;
-            t1_font   <= font_bit;
-            t1_cursor <= cursor_pix;
-            t1_col_ok <= (char_col < 7'd70);
+            s1_valid  <= valid;
+            s1_hs     <= hsync;
+            s1_vs     <= vsync;
+            s1_cursor <= cursor_pix;
+            s1_col_ok <= (char_col < 7'd70);
+            s1_font   <= font_bit;
 
-            t2_valid  <= t1_valid;
-            t2_hs     <= t1_hs;
-            t2_vs     <= t1_vs;
-            t2_font   <= t1_font;
-            t2_cursor <= t1_cursor;
-            t2_col_ok <= t1_col_ok;
+            s2_valid  <= s1_valid;
+            s2_hs     <= s1_hs;
+            s2_vs     <= s1_vs;
+            s2_cursor <= s1_cursor;
+            s2_col_ok <= s1_col_ok;
+            s2_font   <= s1_font;
+
+            s3_valid  <= s2_valid;
+            s3_hs     <= s2_hs;
+            s3_vs     <= s2_vs;
+            s3_cursor <= s2_cursor;
+            s3_col_ok <= s2_col_ok;
         end
     end
 
@@ -192,16 +238,28 @@ module sys_video #(
     always @(posedge pclk)
         mode_sync <= {mode_sync[0], gfx_mode};
 
-    wire        text_on = (t2_font | t2_cursor) & t2_col_ok;
+    reg [1:0] gpu_mode_sync;
+    initial gpu_mode_sync = 2'b00;
+    always @(posedge pclk)
+        gpu_mode_sync <= {gpu_mode_sync[0], gpu_mode};
+
+    // 字模通路比光标/有效信号多一级寄存, 取 s2_font 与 s3_* 对齐
+    wire        text_on = (s2_font | s3_cursor) & s3_col_ok;
     wire [11:0] pix_rgb = text_on ? 12'hFFF
-                        : mode_sync[1] ? gfx_rgb
+                        : gpu_mode_sync[1] ? gpu_rgb
+                        : mode_sync[1] ? gfx_rgb_d
                                        : 12'h000;
 
-    assign vga_hs = t2_hs;
-    assign vga_vs = t2_vs;
-    assign vga_r  = t2_valid ? pix_rgb[11:8] : 4'h0;
-    assign vga_g  = t2_valid ? pix_rgb[7:4]  : 4'h0;
-    assign vga_b  = t2_valid ? pix_rgb[3:0]  : 4'h0;
+    assign vga_h_addr = vga_h;
+    assign vga_v_addr = vga_v;
+    assign vga_vblank = vblank;
+    assign vga_vsync  = vsync;
+
+    assign vga_hs = s3_hs;
+    assign vga_vs = s3_vs;
+    assign vga_r  = s3_valid ? pix_rgb[11:8] : 4'h0;
+    assign vga_g  = s3_valid ? pix_rgb[7:4]  : 4'h0;
+    assign vga_b  = s3_valid ? pix_rgb[3:0]  : 4'h0;
 
 endmodule
 

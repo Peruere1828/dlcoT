@@ -492,7 +492,6 @@ module uart_mouse (
     reg [1:0] pay_cnt;
     reg [7:0] btn_b;
     reg [7:0] dx_b;
-    reg [7:0] dy_b;
 
     // payload 字节要和 rx_valid 同一拍屏蔽, 所以用组合输出
     assign swallow = (st == M_PAY);
@@ -502,7 +501,6 @@ module uart_mouse (
         pay_cnt = 2'd0;
         btn_b   = 8'd0;
         dx_b    = 8'd0;
-        dy_b    = 8'd0;
         evt     = 1'b0;
         btn     = 3'd0;
         dx      = 9'sd0;
@@ -516,7 +514,6 @@ module uart_mouse (
             pay_cnt <= 2'd0;
             btn_b   <= 8'd0;
             dx_b    <= 8'd0;
-            dy_b    <= 8'd0;
         end else if (rx_valid) begin
             case (st)
                 M_IDLE: begin
@@ -543,7 +540,7 @@ module uart_mouse (
                     case (pay_cnt)
                         2'd0: btn_b <= rx_data;
                         2'd1: dx_b  <= rx_data;
-                        default: dy_b <= rx_data;
+                        default: ;
                     endcase
                     if (pay_cnt == 2'd2) begin
                         // 第 6 个字节: 本拍就把按键和位移送出去

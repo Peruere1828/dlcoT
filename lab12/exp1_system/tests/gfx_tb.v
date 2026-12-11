@@ -43,6 +43,13 @@ module gfx_tb;
     integer errors = 0;
     integer bytes_sent = 0;
 
+    // sys_video 不再在 RTL 里初始化字符显存, 仿真时由 tb 清零
+    integer char_init_i;
+    initial begin
+        for (char_init_i = 0; char_init_i < 4096; char_init_i = char_init_i + 1)
+            u_video.charmem[char_init_i] = 8'h00;
+    end
+
     sys_video #(.FONT_FILE("vga_font.txt")) u_video (
         .clk            (clk),
         .reset          (rst),
@@ -64,6 +71,8 @@ module gfx_tb;
         .gfx_pal_val    (gfx_pal_val),
         .gfx_status_val (gfx_status_val),
         .gfx_mode       (gfx_mode),
+        .gpu_rgb        (12'b0),
+        .gpu_mode       (1'b0),
         .vga_hs         (vga_hs),
         .vga_vs         (vga_vs),
         .vga_r          (vga_r),
@@ -207,17 +216,17 @@ module gfx_tb;
     always @(posedge pclk) begin
         if (!pclk_rst) begin
             // 活动行结束, 行号加一; 行内像素序号在消隐时归零
-            if (!u_video.t2_valid && prev_valid)
+            if (!u_video.pix_valid && prev_valid)
                 line_no <= line_no + 1;
 
-            if (u_video.t2_valid) begin
+            if (u_video.pix_valid) begin
                 if (line_no < 2)
                     check_pixel(line_no, pix_x, u_video.pix_rgb);
                 pix_x <= pix_x + 1;
             end else begin
                 pix_x <= 0;
             end
-            prev_valid <= u_video.t2_valid;
+            prev_valid <= u_video.pix_valid;
         end
     end
 

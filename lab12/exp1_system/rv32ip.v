@@ -661,6 +661,11 @@ module rv32ip(
     // 一次除法的结束条件: 已经启动 (div_busy) 且 32 位商都算完 (div_cnt == 0)
     wire div_wait = (ex_is_div & ~div_busy) | (div_busy & (div_cnt != 6'd0));
 
+    // Load-use: EX 阶段的指令要用 MEM 阶段 load 的结果.
+    // 这条线在异常判定和除法启动判定之前就要用到, 必须先声明.
+    wire load_use = MEM_regwr & MEM_memtoreg & (MEM_rd != 5'd0) &
+                    ((MEM_rd == EX_rs1) | (MEM_rd == EX_rs2));
+
     reg [31:0] ex_m_result;
     always @(*) begin
         case (EX_mop)
@@ -801,10 +806,6 @@ module rv32ip(
     // ------------------------------------------------------------------
     // 冒险控制
     // ------------------------------------------------------------------
-
-    // Load-use: EX 阶段的指令要用 MEM 阶段 load 的结果
-    wire load_use = MEM_regwr & MEM_memtoreg & (MEM_rd != 5'd0) &
-                    ((MEM_rd == EX_rs1) | (MEM_rd == EX_rs2));
 
     // CSR 写和 mret 在 EX 时, ID 里的下一条指令停一拍, 让紧接着的 CSR 读
     // 在 EX 阶段看到已经写好的新值. 这一拍 EX/MEM 照常锁存 CSR 指令的结果,

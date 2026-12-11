@@ -60,6 +60,29 @@ module sys_mmio_tb;
     wire [17:0] gfx_waddr;
     wire [31:0] gfx_wdata;
 
+    // GPU 命令与控制
+    wire        gpu_cmd_wr;
+    wire [31:0] gpu_cmd_data;
+    wire        gpu_fence_wr;
+    wire [31:0] gpu_fence_data;
+    wire        gpu_stats_wr;
+    wire [3:0]  gpu_stats_idx;
+    wire        gpu_ctrl_wr;
+    wire [31:0] gpu_ctrl_data;
+
+    reg  [31:0] gpu_cmd_seen;
+    reg         gpu_cmd_flag;
+    initial begin
+        gpu_cmd_seen = 32'd0;
+        gpu_cmd_flag = 1'b0;
+    end
+    always @(posedge clk) begin
+        if (gpu_cmd_wr) begin
+            gpu_cmd_seen <= gpu_cmd_data;
+            gpu_cmd_flag <= 1'b1;
+        end
+    end
+
     // 音频: 本 tb 不例化 sys_audio, 只检查总线影子寄存器
     wire        aud_wr_ctrl, aud_wr_step0, aud_wr_step1;
     wire [31:0] aud_wdata;
@@ -123,6 +146,20 @@ module sys_mmio_tb;
         .gfx_ctrl_val (32'b0),
         .gfx_pal_val  (32'b0),
         .gfx_status_val(32'b0),
+        .gpu_cmd_wr   (gpu_cmd_wr),
+        .gpu_cmd_data (gpu_cmd_data),
+        .gpu_fence_wr (gpu_fence_wr),
+        .gpu_fence_data(gpu_fence_data),
+        .gpu_stats_wr (gpu_stats_wr),
+        .gpu_stats_idx(gpu_stats_idx),
+        .gpu_ctrl_wr  (gpu_ctrl_wr),
+        .gpu_ctrl_data(gpu_ctrl_data),
+        .gpu_status_val(32'b0),
+        .gpu_fence_val(32'b0),
+        .gpu_stats_val(32'b0),
+        .gpu_vsync_val(32'b0),
+        .gpu_frame_cycles_val(32'b0),
+        .gpu_ctrl_val(32'b0),
         .kbd_ch   (kbd_ch),
         .kbd_push (kbd_push),
         .kbd_flush(1'b0),
@@ -299,6 +336,16 @@ module sys_mmio_tb;
         // 相邻字节不能被覆盖
         bus_read (32'h0020_0000, 3'b100, rd);
         check(rd, 32'h0000_0000, "vga mem col 0 blank");
+
+        // GPU 命令窗口: 写命令字和统计项编号
+        bus_write(32'h00E0_0000, 32'h0200_0000, 3'b010);
+        check(gpu_cmd_seen, 32'h0200_0000, "gpu cmd word");
+        bus_write(32'h00E0_000C, 32'h0000_0003, 3'b010);
+        check({28'b0, gpu_stats_idx}, 32'h0000_0003, "gpu stats index");
+        bus_write(32'h00E0_001C, 32'h0000_0001, 3'b010);
+        check(gpu_ctrl_wr, 1'b0, "gpu ctrl write pulse ends");
+        bus_read (32'h00E0_0004, 3'b010, rd);
+        check(rd, 32'b0, "gpu status read");
 
         // ---------------- 2. 起始行与光标 ----------------
         bus_write(32'h0021_0000, 32'd3, 3'b010);

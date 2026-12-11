@@ -25,12 +25,14 @@
  *   mouse         显示最近一次鼠标事件的 dx/dy/按键
  *   bench [n]     整数运算跑分, 默认 200000 次迭代
  *   breakout      打砖块小游戏, breakout test 只跑物理自检
+ *   gpu           3D 图形子系统演示, gpu off 关闭
  *
  * 行编辑由 sys.c 的 readline 负责: 左右键移动光标, 上下键调历史,
  * Home/End/Delete 改行, Tab 补全命令名, Ctrl+A/E/L/C/U 是行首、行尾、
  * 清屏、取消当前行、清空当前行.
  */
 #include "sys.h"
+#include "gpu.h"
 
 #define FIB_MAX  46u        /* fib(46) = 1836311903, fib(47) 超出 32 位有符号范围 */
 
@@ -132,7 +134,7 @@ static const char *const g_cmds[] = {
     "hello", "help", "time", "fib", "calc", "mem",
     "echo", "led", "sw", "mines", "gfx",
     "beep", "note", "piano", "music", "vol",
-    "irq", "mouse", "bench", "breakout",
+    "irq", "mouse", "bench", "breakout", "gpu",
     "history", "clear"
 };
 
@@ -525,7 +527,7 @@ static void run_command(char *s)
         }
     } else if (streq(name, "help")) {
         puts("cmds: hello time fib irq mouse bench breakout calc mem echo led sw\n");
-        puts("mines gfx history clear help; audio: beep note piano music vol\n");
+        puts("mines gfx gpu history clear help; audio: beep note piano music vol\n");
     } else if (streq(name, "irq")) {
         cmd_irq(arg);
     } else if (streq(name, "mouse")) {
@@ -537,6 +539,15 @@ static void run_command(char *s)
             puts("bench: bad count\n");
         else
             bench_run(bn);
+    } else if (streq(name, "gpu")) {
+        if ((*arg == '\0') || streq(arg, "demo"))
+            gpu_demo();
+        else if (streq(arg, "off")) {
+            gpu_disable();
+            vga_init();
+        } else {
+            puts("gpu: demo|off\n");
+        }
     } else if (streq(name, "breakout")) {
         if (streq(arg, "test"))
             game_breakout_test();

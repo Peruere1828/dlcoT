@@ -4,11 +4,11 @@
 
 ## 实施状态
 
-基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。2026-12-09 把 CPU 升级到 RV32IM，加入 M 模式 CSR、同步异常和机器外部中断，做出串口鼠标和图形打砖块；按用户要求只做本地仿真，不上板，以太网相关内容暂时跳过。
+基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。2026-12-09 把 CPU 升级到 RV32IM，加入 M 模式 CSR、同步异常和机器外部中断，做出串口鼠标和图形打砖块；按用户要求只做本地仿真，不上板，以太网相关内容暂时跳过。2026-12-11 按 `PLAN_3D.md` 推进到 M1：字符显存读出后加一级 `pclk` 寄存器，视频通路补齐寄存级数，修掉 Path 61；新增 `sys_gpu.v`，命令 FIFO、清屏、实心三角形、RGB565 帧缓冲、扫描输出和统计计数器在 iverilog 下通过 `gpu_tb`。
 
 | 项目 | 状态 |
 | :--- | :--- |
-| 硬件 `exp1_system/` 下 7 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、双通道 PWM 音频、定时器、数码管 |
+| 硬件 `exp1_system/` 下 8 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、320×240 RGB565 GPU 帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、双通道 PWM 音频、定时器、数码管 |
 | 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码、中断层和打砖块 |
 | CPU RV32IM | 已完成，单周期 `mul/mulh/mulhsu/mulhu`，32 拍迭代 `div/divu/rem/remu`，软件默认 `-march=rv32im -O2` |
 | CSR、trap、中断 | 已完成，`mstatus/mie/mtvec/mscratch/mepc/mcause/mtval/mip`，ecall/ebreak/非法指令/非对齐异常，`irq_ext` 机器外部中断 |
@@ -28,11 +28,11 @@
 | `mines_serial_tb.v` 全系统仿真 | `TEST PASSED`，串口发 `mines s 7`，检查 ANSI 棋盘、状态行和退出；约 125ms |
 | `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 70ms |
 | 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
-| 代码分层 | 除 `rv32ip.v` 外拆成 6 个 RTL 文件：顶层、总线、视频、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
+| 代码分层 | 除 `rv32ip.v` 外拆成 7 个 RTL 文件：顶层、总线、视频、GPU、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
 | 图形模式 | 已实现：320×240 8 位索引色、2 倍放大、256 项 RGB444 调色板、硬件清屏、字符层叠加；`gfx_tb` 与全系统 `sys_top_tb` 通过，2026-12-06 上板确认 |
 | 音频输出 | 已实现：双通道正弦波、48kHz 采样、8 位 PWM、开漏 `AUD_PWM`、包络；`beep`、`note`、`piano`、`music`、`vol` 命令；`audio_tb` 与全系统 `sys_top_tb` 通过，上板检查暂时搁置 |
 | 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过；音频上板检查暂时搁置 |
-| 扩展规划 | 已整理到 `EXTEND.md`；用户指定的顺序是串口控制台与加载器 → 图形 → 音频 → RV32IM/中断 → 图形游戏，以太网暂时跳过。3D 图形子系统见 `PLAN_3D.md` |
+| 扩展规划 | 已整理到 `EXTEND.md`；用户指定的顺序是串口控制台与加载器 → 图形 → 音频 → RV32IM/中断 → 图形游戏，以太网暂时跳过。3D 图形子系统按 `PLAN_3D.md` 推进，M0 与 M1 的 RTL、驱动和 `gpu_tb` 已完成，等待上板检查 |
 
 构建清单、编译命令、内存映射、串口终端参数、加载器协议、音频命令与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节已补串口、图形与音频。扩展项按第 7 节顺延。
 
@@ -54,7 +54,7 @@ lab12/
 │   ├── 05_系统扩展指导.md
 │   ├── 06_lab12指导书要点.md
 │   └── assets/               图：ASCII 表、UART 接线、PWM 波形、参考 Block Design
-├── exp1_system/              工程：7 个 RTL 文件（含 rv32ip.v）、sw/、10 个 testbench、README
+├── exp1_system/              工程：8 个 RTL 文件（含 rv32ip.v）、sw/、12 个 testbench、README
 └── assets/                   报告用截图（仿真波形、综合图等）
 ```
 
@@ -140,6 +140,14 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 | `0x00A0_0004` | 4 B | 调色板数据，低 12 位 RGB444 | 读写 |
 | `0x00A0_0008` | 4 B | 图形状态：bit0 清屏忙，bit1 场消隐 | 读 |
 | `0x00B0_0000`–`0x00B1_2BFF` | 76800 B | 图形帧缓冲 320×240，8 位索引色 | 按字节写 |
+| `0x00E0_0000` | 4 B | GPU 命令字，高 8 位 opcode | 写 |
+| `0x00E0_0004` | 4 B | GPU 状态：bit0 FIFO 满，bit1 忙碌，bit2 帧结束，bit3 阴影 | 读 |
+| `0x00E0_0008` | 4 B | GPU fence 帧号 | 读写 |
+| `0x00E0_000C` | 4 B | GPU 统计项编号 | 写 |
+| `0x00E0_0010` | 4 B | GPU 统计值 | 读 |
+| `0x00E0_0014` | 4 B | GPU 场同步计数 | 读 |
+| `0x00E0_0018` | 4 B | GPU 上一帧忙碌周期数 | 读 |
+| `0x00E0_001C` | 4 B | GPU 控制：bit0 显示使能 | 读写 |
 
 注意：
 
@@ -158,6 +166,7 @@ lab12/exp1_system/
 ├── rv32ip.v           CPU，从 lab10 复制，改 CPU 时两边同步
 ├── sys_bus.v          数据存储器、总线译码、键盘 FIFO、外设寄存器
 ├── sys_video.v        VGA 时序、字符显存与字模、图形层与调色板
+├── sys_gpu.v          GPU 命令 FIFO、清屏、三角形、RGB565 帧缓冲与扫描输出
 ├── sys_keyboard.v     PS/2 帧接收与扫描码转 ASCII
 ├── sys_serial.v       串口收发、字节转键盘码、硬件加载器
 ├── sys_audio.v        双通道正弦波、包络、48kHz 采样与 8 位 PWM
@@ -167,7 +176,8 @@ lab12/exp1_system/
 ├── main.hex           指令存储器初始化文件，Makefile 生成
 ├── main_d.hex         数据存储器初始化文件，Makefile 生成
 ├── sw/                软件工程，见第 4 节；irq.c 是中断层，game.c 是打砖块
-├── gfx_tb.v           图形层自检 testbench
+├── tests/gfx_tb.v     图形层自检 testbench
+├── tests/gpu_tb.v     GPU 自检 testbench
 ├── rv32im_tb.v        CPU 乘除法自检
 ├── csr_tb.v           CPU CSR、异常与中断自检
 ├── sys_game_tb.v      中断、串口鼠标与打砖块全系统自检

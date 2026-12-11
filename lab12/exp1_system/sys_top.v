@@ -10,6 +10,7 @@
 //   sys_bus.v      数据存储器、总线译码、字符显存写口、键盘 FIFO、外设寄存器、
 //                  鼠标寄存器与中断控制器
 //   sys_video.v    VGA 时序、字符显存与字模、图形帧缓冲与调色板
+//   sys_gpu.v      GPU 命令 FIFO、清屏、实心三角形、RGB565 帧缓冲与扫描输出
 //   sys_keyboard.v PS/2 帧接收与扫描码转 ASCII
 //   sys_serial.v   串口收发、字节转键盘码、串口鼠标包解析、硬件加载器
 //   sys_audio.v    双通道正弦波、包络与 8 位 PWM 音频
@@ -58,6 +59,14 @@
 //                       bit2 鼠标(电平), bit3 串口(粘滞), 只读
 //   0x00D0_0004         中断屏蔽, 写
 //   0x00D0_0008         中断应答, 写 1 清定时器/串口的粘滞位
+//   0x00E0_0000         GPU 命令字, 高 8 位 opcode
+//   0x00E0_0004         GPU 状态: bit0 命令 FIFO 满, bit1 忙碌, bit2 帧结束
+//   0x00E0_0008         GPU fence 帧号, 写目标, 读到已完成
+//   0x00E0_000C         GPU 统计项编号
+//   0x00E0_0010         GPU 统计值
+//   0x00E0_0014         GPU 场同步计数
+//   0x00E0_0018         GPU 上一帧忙碌周期数, 100MHz
+//   0x00E0_001C         GPU 控制: bit0 显示使能
 //
 // 机器外部中断 = |(挂起 & 屏蔽), 接 CPU 的 irq_ext. 定时器每 1ms 产生一个
 // 挂起位, 键盘和鼠标是电平, 由 FIFO 出队和 MOUSE_ACK 清除.
@@ -65,9 +74,9 @@
 // 串口 115200 8N1, 接 J6 USB-UART. 硬件加载器一直监听原始串口, 收到 ESC L
 // 就复位 CPU 并接管指令/数据存储器写端口, 协议见 sys_serial.v 的注释.
 //
-// 时钟: 100MHz 四分频, CPU 与 VGA 都用 25MHz. CPU 时钟为 10ns 高的脉冲,
-// VGA 像素时钟为 50% 占空比, 两者同源, 显存按异步读处理, 不需要跨时钟域.
-// 图形帧缓冲是 Block RAM, 读口在 pclk 域寄存器输出, 像素通路统一延迟两拍.
+// 时钟: 100MHz 四分频, CPU 与 VGA 都用 25MHz, GPU 直接用 100MHz.
+// 字符显存在 cpu_clk 写、在 pclk 读出后寄存一拍再查字模, 图形和 GPU
+// 扫描通路也各补一拍, 像素通路统一延迟三拍.
 //
 // 时序约定与 lab10 相同: CPU 在时钟上升沿读指令/读数据存储器/写寄存器堆,
 // 下降沿更新 PC 和段寄存器并写数据存储器. 外设寄存器写在下降沿, 读是组合的.
@@ -356,6 +365,17 @@ module sys_top #(
     wire [31:0] gfx_ctrl_val, gfx_pal_val, gfx_status_val;
     wire        gfx_mode;
 
+    // GPU 命令与寄存器
+    wire        gpu_cmd_wr, gpu_fence_wr, gpu_stats_wr, gpu_ctrl_wr;
+    wire [31:0] gpu_cmd_data, gpu_fence_data, gpu_ctrl_data;
+    wire [3:0]  gpu_stats_idx;
+    wire [31:0] gpu_status_val, gpu_fence_val, gpu_stats_val;
+    wire [31:0] gpu_vsync_val, gpu_frame_cycles_val, gpu_ctrl_val;
+    wire [11:0] gpu_pix_rgb;
+    wire        gpu_mode;
+    wire [9:0]  vga_h_addr, vga_v_addr;
+    wire        vga_vblank, vga_vsync_raw;
+
     // 音频寄存器与写口
     wire        aud_wr_ctrl, aud_wr_step0, aud_wr_step1;
     wire [31:0] aud_wdata;
@@ -383,6 +403,20 @@ module sys_top #(
         .gfx_ctrl_val (gfx_ctrl_val),
         .gfx_pal_val  (gfx_pal_val),
         .gfx_status_val(gfx_status_val),
+        .gpu_cmd_wr   (gpu_cmd_wr),
+        .gpu_cmd_data (gpu_cmd_data),
+        .gpu_fence_wr (gpu_fence_wr),
+        .gpu_fence_data(gpu_fence_data),
+        .gpu_stats_wr (gpu_stats_wr),
+        .gpu_stats_idx(gpu_stats_idx),
+        .gpu_ctrl_wr  (gpu_ctrl_wr),
+        .gpu_ctrl_data(gpu_ctrl_data),
+        .gpu_status_val(gpu_status_val),
+        .gpu_fence_val(gpu_fence_val),
+        .gpu_stats_val(gpu_stats_val),
+        .gpu_vsync_val(gpu_vsync_val),
+        .gpu_frame_cycles_val(gpu_frame_cycles_val),
+        .gpu_ctrl_val (gpu_ctrl_val),
         .kbd_ch       (kbd_ch),
         .kbd_push     (kbd_push),
         .kbd_flush    (kbd_flush),
@@ -440,11 +474,45 @@ module sys_top #(
         .gfx_pal_val   (gfx_pal_val),
         .gfx_status_val(gfx_status_val),
         .gfx_mode      (gfx_mode),
+        .gpu_rgb       (gpu_pix_rgb),
+        .gpu_mode      (gpu_mode),
+        .vga_h_addr    (vga_h_addr),
+        .vga_v_addr    (vga_v_addr),
+        .vga_vblank    (vga_vblank),
+        .vga_vsync     (vga_vsync_raw),
         .vga_hs        (VGA_HS),
         .vga_vs        (VGA_VS),
         .vga_r         (VGA_R),
         .vga_g         (VGA_G),
         .vga_b         (VGA_B)
+    );
+
+    sys_gpu u_gpu (
+        .clk100        (CLK100MHZ),
+        .reset100      (reset_raw),
+        .pclk          (pclk),
+        .pclk_reset    (vga_reset),
+        .h_addr        (vga_h_addr),
+        .v_addr        (vga_v_addr),
+        .vsync         (vga_vsync_raw),
+        .cpu_clk       (cpu_clk),
+        .cpu_reset     (sys_reset_cpu_clk),
+        .cmd_wr        (gpu_cmd_wr),
+        .cmd_data      (gpu_cmd_data),
+        .fence_wr      (gpu_fence_wr),
+        .fence_data    (gpu_fence_data),
+        .stats_wr      (gpu_stats_wr),
+        .stats_idx     (gpu_stats_idx),
+        .ctrl_wr       (gpu_ctrl_wr),
+        .ctrl_data     (gpu_ctrl_data),
+        .status_val    (gpu_status_val),
+        .fence_val     (gpu_fence_val),
+        .stats_val     (gpu_stats_val),
+        .vsync_val     (gpu_vsync_val),
+        .frame_cycles_val(gpu_frame_cycles_val),
+        .ctrl_val      (gpu_ctrl_val),
+        .pix_rgb       (gpu_pix_rgb),
+        .mode          (gpu_mode)
     );
 
     // ------------------------------------------------------------------
