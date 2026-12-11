@@ -19,7 +19,7 @@
 // 用 iverilog 跑 (要在 exp1_system 目录, $readmemh 的初始化文件在旁边):
 //   iverilog -g2012 -Wall -s sys_game_tb -o /tmp/sim.out \
 //       sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v \
-//       sys_serial.v sys_audio.v sys_game_tb.v && vvp /tmp/sim.out
+//       sys_serial.v sys_audio.v tests/sys_game_tb.v && vvp /tmp/sim.out
 
 module sys_game_tb;
 

@@ -2,7 +2,7 @@
 
 // rv32im_tb.v : RV32IM 乘法与除法的 CPU 级自检 testbench
 //
-// 例化 rv32ip, 16K 字指令存储器由 tb_cpu/muldiv.hex 装入, 数据存储器是
+// 例化 rv32ip, 16K 字指令存储器由 tests/tb_cpu/muldiv.hex 装入, 数据存储器是
 // 16K 字的简单模型 (上升沿读, 下降沿写, 与 sys_bus.v 里的 sys_dmem 一致).
 // 程序把每条 mul/mulh/mulhsu/mulhu/div/divu/rem/remu 的结果写到 0x0010_0000
 // 起的不同字, 最后往 0x0010_0800 写 1 表示跑完.
@@ -11,7 +11,7 @@
 //       高半积, 7/2, -7/2, 7/-2, -7/-2 及其余数, 0x80000000/-1, 除零的四种
 //       除法, 0xffffffff/2 的无符号除法, load-use 后面紧跟 div, 连续两次除法.
 //
-// iverilog -g2012 -Wall -s rv32im_tb -o /tmp/muldiv.out rv32ip.v rv32im_tb.v
+// iverilog -g2012 -Wall -s rv32im_tb -o /tmp/muldiv.out rv32ip.v tests/rv32im_tb.v
 // vvp /tmp/muldiv.out
 
 module rv32im_tb;
@@ -43,7 +43,7 @@ module rv32im_tb;
             imem[i] = 32'b0;
             dmem[i] = 32'b0;
         end
-        $readmemh("tb_cpu/muldiv.hex", imem);
+        $readmemh("tests/tb_cpu/muldiv.hex", imem);
     end
 
     always @(posedge clk) begin

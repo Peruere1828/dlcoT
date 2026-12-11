@@ -61,17 +61,17 @@ set_property generic {
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `rv32im_tb.v` | CPU 级乘除法自检，37 个结果逐项比对，含除零和 `INT_MIN / -1` |
-| `csr_tb.v` | CPU 级 CSR、ecall/ebreak、非法指令、非对齐访存和外部中断自检 |
-| `sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口、图形、PIC 与鼠标寄存器 |
-| `gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
-| `audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
-| `sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
-| `mines_serial_tb.v` | 全系统自检，串口发 `mines s 7`，检查 ANSI 棋盘和退出 |
-| `sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
-| `uart_tb.v` | 串口收发、键映射与鼠标包解析自检 |
-| `loader_tb.v` | 加载器协议自检 |
-| `sys_uart_tb.v` | 全系统串口控制台与加载器自检 |
+| `tests/rv32im_tb.v` | CPU 级乘除法自检，37 个结果逐项比对，含除零和 `INT_MIN / -1` |
+| `tests/csr_tb.v` | CPU 级 CSR、ecall/ebreak、非法指令、非对齐访存和外部中断自检 |
+| `tests/sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口、图形、PIC 与鼠标寄存器 |
+| `tests/gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
+| `tests/audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
+| `tests/sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
+| `tests/mines_serial_tb.v` | 全系统自检，串口发 `mines s 7`，检查 ANSI 棋盘和退出 |
+| `tests/sys_top_tb.v` | 全系统自检，装入真实的 `main.hex`，用 PS/2 时序敲键并检查屏幕内容 |
+| `tests/uart_tb.v` | 串口收发、键映射与鼠标包解析自检 |
+| `tests/loader_tb.v` | 加载器协议自检 |
+| `tests/sys_uart_tb.v` | 全系统串口控制台与加载器自检 |
 | `sw/` | C 软件工程，含 `irq.c` 中断层和 `game.c` 打砖块 |
 | `tools/serial_load.py` | 主机侧串口加载脚本，依赖 `pyserial`，`--dry-run` 不需要 |
 | `tools/serial_mouse.py` | 主机侧串口鼠标桥，`--selftest` 不需要串口设备 |
@@ -400,7 +400,7 @@ make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
 
 ## 7. 仿真
 
-十一个 testbench 都可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量：
+十一个 testbench 都在 `tests/` 目录下，可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量（下面的命令都在 `exp1_system` 目录下执行，RTL 和 `main.hex` 等初始化文件按这个目录解析）：
 
 ```bash
 RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_audio.v"
@@ -410,57 +410,57 @@ RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_keyboard.v sys_serial.v sys_au
 # CPU 乘除法
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s rv32im_tb -o /tmp/rv32im.out rv32ip.v rv32im_tb.v && vvp /tmp/rv32im.out"
+  bash -lc "iverilog -g2012 -Wall -s rv32im_tb -o /tmp/rv32im.out rv32ip.v tests/rv32im_tb.v && vvp /tmp/rv32im.out"
 
 # CPU CSR、异常与中断
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s csr_tb -o /tmp/csr.out rv32ip.v csr_tb.v && vvp /tmp/csr.out"
+  bash -lc "iverilog -g2012 -Wall -s csr_tb -o /tmp/csr.out rv32ip.v tests/csr_tb.v && vvp /tmp/csr.out"
 
 # 串口收发、键映射与鼠标包
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out $RTL uart_tb.v && vvp /tmp/uart.out"
+  bash -lc "iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out $RTL tests/uart_tb.v && vvp /tmp/uart.out"
 
 # 加载器协议
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out $RTL loader_tb.v && vvp /tmp/loader.out"
+  bash -lc "iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out $RTL tests/loader_tb.v && vvp /tmp/loader.out"
 
 # 外设级
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_mmio_tb -o /tmp/sim.out $RTL sys_mmio_tb.v && vvp /tmp/sim.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_mmio_tb -o /tmp/sim.out $RTL tests/sys_mmio_tb.v && vvp /tmp/sim.out"
 
 # 图形层, 约 2ms 仿真时间
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s gfx_tb -o /tmp/gfx.out $RTL gfx_tb.v && vvp /tmp/gfx.out"
+  bash -lc "iverilog -g2012 -Wall -s gfx_tb -o /tmp/gfx.out $RTL tests/gfx_tb.v && vvp /tmp/gfx.out"
 
 # 音频, 约 45ms 仿真时间
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s audio_tb -o /tmp/audio.out sys_audio.v audio_tb.v && vvp /tmp/audio.out"
+  bash -lc "iverilog -g2012 -Wall -s audio_tb -o /tmp/audio.out sys_audio.v tests/audio_tb.v && vvp /tmp/audio.out"
 
 # 全系统串口控制台与加载器, 约 20ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL sys_uart_tb.v && vvp /tmp/sys_uart.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out $RTL tests/sys_uart_tb.v && vvp /tmp/sys_uart.out"
 
 # 全系统中断、鼠标与打砖块, 约 100ms 仿真时间, 超时保护 250ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_game_tb -o /tmp/game.out $RTL sys_game_tb.v && vvp /tmp/game.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_game_tb -o /tmp/game.out $RTL tests/sys_game_tb.v && vvp /tmp/game.out"
 
 # 扫雷串口镜像, 约 125ms 仿真时间, 超时保护 250ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s mines_serial_tb -o /tmp/mines.out $RTL mines_serial_tb.v && vvp /tmp/mines.out"
+  bash -lc "iverilog -g2012 -Wall -s mines_serial_tb -o /tmp/mines.out $RTL tests/mines_serial_tb.v && vvp /tmp/mines.out"
 
 # 全系统, 约 70ms 仿真时间, 超时保护 300ms
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
-  bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL sys_top_tb.v && vvp /tmp/sim.out"
+  bash -lc "iverilog -g2012 -Wall -s sys_top_tb -o /tmp/sim.out $RTL tests/sys_top_tb.v && vvp /tmp/sim.out"
 ```
 
 `rv32im_tb` 用一段汇编程序把 37 个乘除法结果写进数据存储器，逐项比对：有符号和无符号乘、`mulh/mulhsu/mulhu`、负数除法、`INT_MIN / -1`、除零的商和余数。`csr_tb` 检查 CSR 读写和读写冒险、ecall/ebreak 的 `mepc/mcause/mstatus`、非法指令、非对齐 load/store，以及 `irq_ext` 拉高后中断入口的 `mepc` 和 `mstatus.MIE/MPIE`。

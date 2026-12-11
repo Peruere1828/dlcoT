@@ -10,7 +10,7 @@
 // 覆盖: ESC L 进入并拉高 cpu_hold, banner, #I/#D 选择, #C 清零(检查全部
 // 字和写次数), @ 设地址, 8 位十六进制写字, 重复地址覆盖, #R 释放 CPU.
 //
-// iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out sys_top.v loader_tb.v
+// iverilog -g2012 -Wall -s loader_tb -o /tmp/loader.out sys_top.v tests/loader_tb.v
 // vvp /tmp/loader.out
 
 module loader_tb;

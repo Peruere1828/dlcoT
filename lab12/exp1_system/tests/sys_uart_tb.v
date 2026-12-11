@@ -15,7 +15,7 @@
 //
 // 仿真时间约 20ms, 不要用 Vivado 默认的 1000ns.
 // iverilog -g2012 -Wall -s sys_uart_tb -o /tmp/sys_uart.out \
-//     sys_top.v rv32ip.v sys_uart_tb.v && vvp /tmp/sys_uart.out
+//     sys_top.v rv32ip.v tests/sys_uart_tb.v && vvp /tmp/sys_uart.out
 
 module sys_uart_tb;
 

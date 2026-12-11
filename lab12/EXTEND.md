@@ -44,11 +44,11 @@
 | `exp1_system/rv32ip.v` | 五段流水线 RV32IM CPU，25MHz，M 扩展、CSR、异常与中断，load-use 阻塞、两级前转、EX 阶段解析跳转 |
 | `exp1_system/sys_top.xdc` | 引脚约束，含开关、LED、数码管、PS/2、VGA、J6 串口 |
 | `exp1_system/sw/` | `main.c`、`sys.c`、`gfx.c`、`mines.c`、`sys.h`、`mul.c`、Makefile、链接脚本 |
-| `exp1_system/uart_tb.v`、`loader_tb.v` | 串口收发与加载器协议，`TEST PASSED` |
-| `exp1_system/sys_mmio_tb.v` | 外设级自检，`TEST PASSED` |
-| `exp1_system/gfx_tb.v` | 图形层自检，`TEST PASSED` |
-| `exp1_system/sys_uart_tb.v` | 串口控制台与加载器全系统自检，`TEST PASSED` |
-| `exp1_system/sys_top_tb.v` | 全系统自检，装入真实 `main.hex`，用 PS/2 时序敲键，`TEST PASSED` |
+| `exp1_system/tests/uart_tb.v`、`loader_tb.v` | 串口收发与加载器协议，`TEST PASSED` |
+| `exp1_system/tests/sys_mmio_tb.v` | 外设级自检，`TEST PASSED` |
+| `exp1_system/tests/gfx_tb.v` | 图形层自检，`TEST PASSED` |
+| `exp1_system/tests/sys_uart_tb.v` | 串口控制台与加载器全系统自检，`TEST PASSED` |
+| `exp1_system/tests/sys_top_tb.v` | 全系统自检，装入真实 `main.hex`，用 PS/2 时序敲键，`TEST PASSED` |
 
 软件已有 13 条命令：`hello`、`time`、`fib`、`calc`、`mem`、`echo`、`led`、`sw`、`mines`、`gfx`、`history`、`clear`、`help`。`readline` 支持左右键、Home/End/Delete、Tab 补全、上下键历史和 Ctrl 组合键。
 

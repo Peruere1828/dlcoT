@@ -2,7 +2,7 @@
 
 // csr_tb.v : 机器模式 CSR、异常与中断的 CPU 级自检 testbench
 //
-// 例化 rv32ip, 装入 tb_cpu/csr.hex. 程序先读写所有支持的 CSR, 然后依次
+// 例化 rv32ip, 装入 tests/tb_cpu/csr.hex. 程序先读写所有支持的 CSR, 然后依次
 // 触发 ecall、ebreak、非法指令、非对齐 lw、非对齐 sw, 最后打开 MEIE 和
 // mstatus.MIE 等本 testbench 拉高 irq_ext.
 //
@@ -16,7 +16,7 @@
 //   5. 中断: 原因码 0x8000000B, mepc 指向被打断的指令, 进陷阱时
 //      MPIE=1、MIE=0, mret 后 MIE=MPIE=1 并从原处继续执行
 //
-// iverilog -g2012 -Wall -s csr_tb -o /tmp/csr.out rv32ip.v csr_tb.v
+// iverilog -g2012 -Wall -s csr_tb -o /tmp/csr.out rv32ip.v tests/csr_tb.v
 // vvp /tmp/csr.out
 
 module csr_tb;
@@ -45,7 +45,7 @@ module csr_tb;
             imem[i] = 32'b0;
             dmem[i] = 32'b0;
         end
-        $readmemh("tb_cpu/csr.hex", imem);
+        $readmemh("tests/tb_cpu/csr.hex", imem);
     end
 
     always @(posedge clk) begin

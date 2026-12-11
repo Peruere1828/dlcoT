@@ -519,7 +519,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 **`rv32im_tb.v` 和 `csr_tb.v`（CPU 级，快）**
 
-- 只例化 `rv32ip`，用 `tb_cpu/` 下的汇编程序和 `$readmemh` 装入指令存储器。
+- 只例化 `rv32ip`，用 `tests/tb_cpu/` 下的汇编程序和 `$readmemh` 装入指令存储器。
 - `rv32im_tb` 把 37 个乘除法结果写到数据存储器后逐项比对，含负数、除零和 `INT_MIN / -1`。
 - `csr_tb` 检查 CSR 读写与读写冒险、ecall/ebreak、非法指令、非对齐访存；从 testbench 拉高 `irq_ext`，检查中断入口的 `mepc`、`mcause` 和 `mstatus.MIE/MPIE`。
 

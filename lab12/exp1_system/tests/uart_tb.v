@@ -12,7 +12,7 @@
 //   6. 串口鼠标: 六字节包不产生键盘字符, mouse_event/btn/dx/dy 正确,
 //      ESC [ A 仍然映射成 Up, ESC 后面跟普通字符不会卡住键映射
 //
-// iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out sys_top.v uart_tb.v
+// iverilog -g2012 -Wall -s uart_tb -o /tmp/uart.out sys_top.v tests/uart_tb.v
 // vvp /tmp/uart.out
 
 module uart_tb;

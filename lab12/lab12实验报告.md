@@ -492,7 +492,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 | `mines_serial_tb.v` | 全系统 | 串口发 `mines s 7`，检查 ANSI 棋盘、隐藏格、状态行和退出 |
 | `sys_top_tb.v` | 全系统 | 装入真实的 C 程序，用 PS/2 时序敲键，逐字符比对显存；跑 `gfx test` 和 `note` 音频命令 |
 
-`rv32im_tb` 和 `csr_tb` 只例化 CPU，用 `tb_cpu/` 下的汇编程序和 `$readmemh` 装入指令存储器，把结果写到数据存储器后逐项比对。`rv32im_tb` 的 37 个结果覆盖有符号和无符号乘、三种高位乘、负数除法、除零和 `INT_MIN / -1`。`csr_tb` 检查 CSR 读写和读写冒险、ecall/ebreak 的 `mepc/mcause/mstatus`、非法指令、非对齐 load/store；它还从 testbench 拉高 `irq_ext`，检查中断入口的 `mepc` 和 `mstatus.MIE/MPIE`。
+`rv32im_tb` 和 `csr_tb` 只例化 CPU，用 `tests/tb_cpu/` 下的汇编程序和 `$readmemh` 装入指令存储器，把结果写到数据存储器后逐项比对。`rv32im_tb` 的 37 个结果覆盖有符号和无符号乘、三种高位乘、负数除法、除零和 `INT_MIN / -1`。`csr_tb` 检查 CSR 读写和读写冒险、ecall/ebreak 的 `mepc/mcause/mstatus`、非法指令、非对齐 load/store；它还从 testbench 拉高 `irq_ext`，检查中断入口的 `mepc` 和 `mstatus.MIE/MPIE`。
 
 `sys_mmio_tb` 不例化 CPU，由 testbench 直接模拟 MEM 级总线时序：下降沿给地址，经过一个上升沿读出旧字，下一个下降沿写入，与 CPU 的真实时序一致。它逐项检查显存字节读写、起始行与光标寄存器、数据存储器的四种位宽、栈顶地址、LED 与开关、PS/2 收字符、FIFO 读不出队的语义，以及每个控制键送出的字节：Tab 送 `0x09`，方向键送 `0x11` 到 `0x14`，Home、End、Delete 送 `0x01`、`0x05`、`0x7F`，释放码不产生字节。
 
