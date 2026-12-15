@@ -1,0 +1,5 @@
+#ifndef BUNNY_SCENE_H
+#define BUNNY_SCENE_H
+#define BUNNY_VTX_COUNT 941
+#define BUNNY_TRI_COUNT 1893
+#endif

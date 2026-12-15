@@ -1,10 +1,10 @@
-/* gpu.h : 3D 图形子系统 M1 驱动
+/* gpu.h : 3D 图形子系统驱动
  *
  * GPU 挂在 0x00E0_0000. 命令字从 GPU_CMD 写入异步 FIFO, 硬件在 100MHz
  * 域消费. 帧缓冲是 320x240 RGB565, 扫描输出 2 倍放大到 640x480.
  */
 #ifndef GPU_H
-#define GPU_DRV_H
+#define GPU_H
 
 #include "sys.h"
 
@@ -29,6 +29,10 @@
 #define GPU_OP_TRI     0x02u
 #define GPU_OP_PRESENT 0x03u
 #define GPU_OP_FENCE   0x04u
+#define GPU_OP_MATRIX  0x05u
+#define GPU_OP_LIGHT   0x06u
+#define GPU_OP_DRAW    0x07u
+#define GPU_OP_DEPTH   0x08u
 
 /* 统计项 */
 #define GPU_STAT_FRAME_CYCLES 0u
@@ -49,6 +53,11 @@ void gpu_fence(u32 id);
 u32  gpu_wait_fence(u32 id, u32 timeout_ms);
 u32  gpu_status(void);
 u32  gpu_stat(u32 idx);
+void gpu_matrix(const int *m);
+void gpu_light(int lx, int ly, int lz, int ambient);
+void gpu_depth(int scale, int bias);
+void gpu_draw(u16 count, u16 color);
 void gpu_demo(void);
+void gpu_bunny_demo(void);
 
 #endif

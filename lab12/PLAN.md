@@ -4,18 +4,20 @@
 
 ## 实施状态
 
-基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。2026-12-09 把 CPU 升级到 RV32IM，加入 M 模式 CSR、同步异常和机器外部中断，做出串口鼠标和图形打砖块；按用户要求只做本地仿真，不上板，以太网相关内容暂时跳过。2026-12-11 按 `PLAN_3D.md` 推进到 M1：字符显存读出后加一级 `pclk` 寄存器，视频通路补齐寄存级数，修掉 Path 61；新增 `sys_gpu.v`，命令 FIFO、清屏、实心三角形、RGB565 帧缓冲、扫描输出和统计计数器在 iverilog 下通过 `gpu_tb`。
+基本要求已实现，自检 testbench 在 iverilog 下通过，2026-11-24 上板验收通过。同一天补完了终端的光标和按键：光标在滚屏后不再跑行，Tab、方向键、Home/End/Delete 都能用。2026-12-06 加上串口控制台与硬件加载器，同一天在板上确认；随后把 `sys_top.v` 拆成 5 个 RTL 文件并做出 320×240 图形层，当天上板检查也通过。2026-12-08 加入 PWM 音频与软件乐谱解码，`audio_tb` 和全系统仿真通过。2026-12-09 把 CPU 升级到 RV32IM，加入 M 模式 CSR、同步异常和机器外部中断，做出串口鼠标和图形打砖块；按用户要求只做本地仿真，不上板，以太网相关内容暂时跳过。2026-12-12 按 `PLAN_3D.md` 推进到 M1：字符显存读写统一到 `pclk` 域，字模输出后寄存三级，切断 Path 61；新增 `sys_gpu.v`，命令 FIFO、清屏、实心三角形、RGB565 帧缓冲、扫描输出和统计计数器通过 `gpu_tb`。2026-12-15 完成 M2：GPU 增加 4×4 矩阵顶点变换、透视除法、背面剔除、8 位 Z-buffer 和逐面平面光照，接入 941 顶点/1893 三角形的兔子模型；`gpu` 命令进入兔子查看器，鼠标旋转、自动旋转，上板看到旋转兔子，其它功能正常。14 个 testbench 全部通过；工程构建 WNS -0.046ns、9 个失败端点，Block RAM 132.5/135，时序和 BRAM 余量待下一轮处理。
 
 | 项目 | 状态 |
 | :--- | :--- |
-| 硬件 `exp1_system/` 下 8 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、320×240 RGB565 GPU 帧缓冲、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、双通道 PWM 音频、定时器、数码管 |
-| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码、中断层和打砖块 |
+| 硬件 `exp1_system/` 下 8 个 RTL 文件、`sys_top.xdc` | 已完成，含 64KB 数据存储器、4KB 字符显存、320×240 图形帧缓冲、320×240 RGB565 GPU 帧缓冲与 8 位深度缓冲、顶点/三角形 Block ROM、VGA、PS/2 键盘、串口控制台与加载器、串口鼠标、双通道 PWM 音频、定时器、数码管 |
+| 软件 `exp1_system/sw/` | 已完成，`main.hex`、`main_d.hex` 已生成，含音频与曲谱解码、中断层、打砖块和 `gpu` 兔子查看器 |
 | CPU RV32IM | 已完成，单周期 `mul/mulh/mulhsu/mulhu`，32 拍迭代 `div/divu/rem/remu`，软件默认 `-march=rv32im -O2` |
 | CSR、trap、中断 | 已完成，`mstatus/mie/mtvec/mscratch/mepc/mcause/mtval/mip`，ecall/ebreak/非法指令/非对齐异常，`irq_ext` 机器外部中断 |
 | 中断控制器 | 已完成，`0x00D0_0000` 的 PEND/MASK/ACK，定时器、键盘、鼠标、串口四路 |
 | 串口鼠标 | 已完成，主机 `tools/serial_mouse.py` 发六字节包，硬件解析后写鼠标寄存器并产生中断；Linux 读 `/dev/input/mice`，Windows 轮询光标 |
 | 串口扫雷 | 已完成，`mines s` 用 ANSI 光标定位把棋盘增量镜像到串口 |
 | 打砖块 | 已完成，320×240 图形，鼠标和方向键控制挡板，空格发球，`breakout test` 为确定性物理自检 |
+| GPU M1 | 已完成，命令 FIFO、清屏、屏幕空间实心三角形、RGB565 帧缓冲、2 倍扫描输出、统计和 fence；`gpu_tb` 通过，2026-12-12 上板确认 |
+| GPU M2 | 已完成，4×4 Q16.16 矩阵顶点变换、透视除法、背面剔除、8 位 Z-buffer、逐面平面光照和兔子模型；`gpu3d_tb`、`gpu_bunny_tb` 通过；2026-12-15 上板看到旋转兔子，边缘锯齿和轻微抖动来自 320×240 最近邻与整数顶点舍入 |
 | 硬件光标 | 已完成，寄存器存物理行，硬件减 `top_row` 换成屏幕行再比较 |
 | Tab、方向键、Home/End/Delete | 已完成，硬件送控制字节，软件在 `readline` 里实现行编辑 |
 | Ctrl 组合键 | 已完成，硬件送 `0x80` 加字母序号，软件实现行首、行尾、清屏、取消行、清空行 |
@@ -27,12 +29,15 @@
 | `sys_game_tb.v` 全系统仿真 | `TEST PASSED`，串口鼠标、定时器中断、`breakout test`、真实游戏主循环的挡板移动和发球；约 100ms |
 | `mines_serial_tb.v` 全系统仿真 | `TEST PASSED`，串口发 `mines s 7`，检查 ANSI 棋盘、状态行和退出；约 125ms |
 | `sys_top_tb.v` 全系统仿真 | `TEST PASSED`，覆盖 hello/time/fib/未知命令/退格/滚屏，左右键插入、Tab 补全、历史、滚屏后的光标，以及 `note 523` 的音频 MMIO；约 70ms |
+| `gpu_tb.v` GPU 自检 | `TEST PASSED`，清屏、实心三角形、统计、fence 与 RGB565 扫描输出 |
+| `gpu3d_tb.v` GPU 自检 | `TEST PASSED`，小模型矩阵透视、背面剔除、Z-buffer 和光照 |
+| `gpu_bunny_tb.v` GPU 自检 | `TEST PASSED`，整帧兔子 tri=776、pix=21991 和代表像素 |
 | 串口控制台与加载器 | 已实现；`uart_tb`、`loader_tb`、`sys_uart_tb`、`sys_mmio_tb`、`sys_top_tb` 在 iverilog 下全部 `TEST PASSED`；上板验收通过（2026-12-06，串口与加载器） |
 | 代码分层 | 除 `rv32ip.v` 外拆成 7 个 RTL 文件：顶层、总线、视频、GPU、键盘、串口、音频；指令存储器、定时器、数码管留在顶层 |
 | 图形模式 | 已实现：320×240 8 位索引色、2 倍放大、256 项 RGB444 调色板、硬件清屏、字符层叠加；`gfx_tb` 与全系统 `sys_top_tb` 通过，2026-12-06 上板确认 |
 | 音频输出 | 已实现：双通道正弦波、48kHz 采样、8 位 PWM、开漏 `AUD_PWM`、包络；`beep`、`note`、`piano`、`music`、`vol` 命令；`audio_tb` 与全系统 `sys_top_tb` 通过，上板检查暂时搁置 |
-| 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过；音频上板检查暂时搁置 |
-| 扩展规划 | 已整理到 `EXTEND.md`；用户指定的顺序是串口控制台与加载器 → 图形 → 音频 → RV32IM/中断 → 图形游戏，以太网暂时跳过。3D 图形子系统按 `PLAN_3D.md` 推进，M0 与 M1 的 RTL、驱动和 `gpu_tb` 已完成，等待上板检查 |
+| 上板验收 | 基本要求 2026-11-24 通过（终端命令、LED、Tab 补全、扫雷）；2026-12-06 串口控制台、加载器、图形演示通过；2026-12-12 GPU M1 三三角形与统计通过；2026-12-15 GPU M2 旋转兔子通过，其它功能正常；音频上板检查暂时搁置 |
+| 扩展规划 | 已整理到 `EXTEND.md`；用户指定的顺序是串口控制台与加载器 → 图形 → 音频 → RV32IM/中断 → 图形游戏，以太网暂时跳过。3D 图形子系统按 `PLAN_3D.md` 推进，M0/M1/M2 已完成并上板检查，M2 时序和 Block RAM 余量待处理 |
 
 构建清单、编译命令、内存映射、串口终端参数、加载器协议、音频命令与常见问题见 `exp1_system/README.md`。报告在 `lab12实验报告.md`，5.3 节已补串口、图形与音频。扩展项按第 7 节顺延。
 
@@ -54,7 +59,7 @@ lab12/
 │   ├── 05_系统扩展指导.md
 │   ├── 06_lab12指导书要点.md
 │   └── assets/               图：ASCII 表、UART 接线、PWM 波形、参考 Block Design
-├── exp1_system/              工程：8 个 RTL 文件（含 rv32ip.v）、sw/、12 个 testbench、README
+├── exp1_system/              工程：8 个 RTL 文件（含 rv32ip.v）、sw/、14 个 testbench、README
 └── assets/                   报告用截图（仿真波形、综合图等）
 ```
 
@@ -121,7 +126,7 @@ CPU 数据地址 32 位，用高 12 位 `addr[31:20]` 选设备，设备内部�
 | :--- | ---: | :--- | :--- |
 | `0x0000_0000`–`0x0000_FFFF` | 64 KiB | 指令存储器，16K 字 | 取指只读 |
 | `0x0010_0000`–`0x0010_FFFF` | 64 KiB | 数据存储器，16K 字 | load/store |
-| `0x0020_0000`–`0x0020_0FFF` | 4 KiB | 字符显存，32 行×128 列 | 按字节写，可读回调试 |
+| `0x0020_0000`–`0x0020_0FFF` | 4 KiB | 字符显存，32 行×128 列 | 按字节写，读回固定为 0 |
 | `0x0021_0000` | 4 B | 显示起始行寄存器 | 写 |
 | `0x0021_0004` | 4 B | 光标位置寄存器，可选 | 写 |
 | `0x0030_0000` | 4 B | 键盘数据，低 8 位 ASCII | 读 |
@@ -166,18 +171,23 @@ lab12/exp1_system/
 ├── rv32ip.v           CPU，从 lab10 复制，改 CPU 时两边同步
 ├── sys_bus.v          数据存储器、总线译码、键盘 FIFO、外设寄存器
 ├── sys_video.v        VGA 时序、字符显存与字模、图形层与调色板
-├── sys_gpu.v          GPU 命令 FIFO、清屏、三角形、RGB565 帧缓冲与扫描输出
+├── sys_gpu.v          GPU 命令 FIFO、顶点变换、Z-buffer、兔子模型、RGB565 帧缓冲与扫描输出
 ├── sys_keyboard.v     PS/2 帧接收与扫描码转 ASCII
 ├── sys_serial.v       串口收发、字节转键盘码、硬件加载器
 ├── sys_audio.v        双通道正弦波、包络、48kHz 采样与 8 位 PWM
 ├── sys_top.xdc        引脚约束，从 ref.xdc 复制
 ├── vga_font.txt       16×9 字模，从 lab11 复制
 ├── sine256.hex        256 点正弦表，tools/make_sine.py 生成
-├── main.hex           指令存储器初始化文件，Makefile 生成
-├── main_d.hex         数据存储器初始化文件，Makefile 生成
-├── sw/                软件工程，见第 4 节；irq.c 是中断层，game.c 是打砖块
+├── bunny_vtx.hex      941 个兔子顶点，tools/obj2scene.py 生成
+├── bunny_tri.hex      1893 个兔子三角形，tools/obj2scene.py 生成
+├── main.hex           指令存储器初始化文件，sw/Makefile 或 clang + tools/elf2hex.py 生成
+├── main_d.hex         数据存储器初始化文件，同上
+├── sw/                软件工程，见第 4 节；irq.c 是中断层，game.c 是打砖块，gpu.c 是兔子查看器
+├── tools/             obj2scene.py + bunny.ply、elf2hex.py、board_build.tcl、bisect_synth.tcl 等
 ├── tests/gfx_tb.v     图形层自检 testbench
-├── tests/gpu_tb.v     GPU 自检 testbench
+├── tests/gpu_tb.v     GPU M1 自检 testbench
+├── tests/gpu3d_tb.v   GPU M2 顶点/Z-buffer/剔除/光照自检
+├── tests/gpu_bunny_tb.v GPU M2 兔子整帧自检
 ├── rv32im_tb.v        CPU 乘除法自检
 ├── csr_tb.v           CPU CSR、异常与中断自检
 ├── sys_game_tb.v      中断、串口鼠标与打砖块全系统自检
@@ -191,7 +201,7 @@ lab12/exp1_system/
 └── README.md          构建文件清单、板上操作、常见问题
 ```
 
-Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_keyboard.v`、`sys_serial.v`、`sys_audio.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`sys_top.xdc`，顶层设为 `sys_top`。`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex` 要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
+Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_gpu.v`、`sys_keyboard.v`、`sys_serial.v`、`sys_audio.v`、`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`bunny_vtx.hex`、`bunny_tri.hex`、`sys_top.xdc`，顶层设为 `sys_top`。六个数据文件要被 Vivado 当作设计源文件一起加入，否则 `$readmemh` 找不到文件。
 
 除 CPU 外按功能分成六个 RTL 文件，不再把所有模块塞进 `sys_top.v`。加图形和音频后单文件太长，按键盘、视频、串口、音频分组更好读：
 
@@ -203,7 +213,7 @@ Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_k
 | | `seg7` | 八位数码管动态扫描 |
 | `sys_bus.v` | `sys_bus` | 总线译码、64 项键盘 FIFO、字符显存与图形写选通、外设寄存器、串口控制寄存器、音频影子寄存器 |
 | | `sys_dmem` | 64KB 数据 LUTRAM，上升沿读整字，下降沿按 `memop` 读改写 |
-| `sys_video.v` | `sys_video` | 字符层与图形层的像素合成，两路都延迟两拍对齐 |
+| `sys_video.v` | `sys_video` | 字符层与图形层的像素合成，两路都延迟三拍对齐 |
 | | `vga_ctrl` | 640×480@60Hz 时序，25MHz 像素时钟，输出字符行列坐标 |
 | | `sys_gfx` | 320×240 8 位索引色帧缓冲、256 项调色板、清屏引擎 |
 | `sys_keyboard.v` | `ps2_keyboard` | PS/2 同步、奇校验、扫描码 FIFO |
@@ -218,7 +228,7 @@ Vivado 里加入 `sys_top.v`、`rv32ip.v`、`sys_bus.v`、`sys_video.v`、`sys_k
 
 - `CLK100MHZ`（E3）是唯一输入时钟。
 - CPU 时钟用 100MHz 四分频得到的 25MHz。`div_cnt` 每 10ns 加一，`div_cnt == 3` 时给出一个 10ns 高的脉冲，经 `BUFG` 送到 CPU，周期 40ns，和 lab09/lab10 的 `DIV_BITS=2` 一致。XDC 里对应 `-edges {1 3 9}`。
-- VGA 像素时钟取 `div_cnt[1]`，也是 25MHz，但占空比 50%，经另一个 `BUFG` 输出，XDC 里对应 `-edges {5 9 13}`。两个时钟同源，显存用分布式 RAM 异步读，不需要跨时钟域处理。
+- VGA 像素时钟取 `div_cnt[1]`，也是 25MHz，但占空比 50%，经另一个 `BUFG` 输出，XDC 里对应 `-edges {5 9 13}`。两个时钟同源，字符显存的读写都在 `pclk` 域，CPU 侧的写电平在 `cpu_clk` 周期内保持稳定，不需要额外的跨时钟握手。
 - iverilog 没有 Xilinx 原语，`sys_top.v` 用 `ifdef __ICARUS__` 把两处 `BUFG` 换成直连，仿真和上板共用一份代码。
 - 键盘同步、FIFO 都在 CPU 时钟域；PS/2 的 `PS2_CLK`、`PS2_DATA` 先打三拍再采样。
 - 复位用 `CPU_RESETN`（C12，低有效），或用 `BTNC`（N17，高有效）加同步复位。上电复位计数器至少 2ms，保证 BRAM 初始化完成。
@@ -499,7 +509,7 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 
 按 AGENTS.md 的要求，每个上板子实验都要有自检 testbench，只选代表性用例，不穷举。
 
-目前有十一个 testbench，全部在 iverilog 下 `TEST PASSED`：
+目前有十四个 testbench，全部在 iverilog 下 `TEST PASSED`：
 
 | testbench | 层次 | 覆盖 |
 | :--- | :--- | :--- |
@@ -507,6 +517,9 @@ lab09 和 lab10 的 CPU 已在 25MHz 下上板复核，四个程序的结果与�
 | `loader_tb.v` | 模块级 | `ESC L` 进入、banner、`#I/#D/#C/@/字/#R`、重复地址覆盖、清零写次数 |
 | `sys_mmio_tb.v` | 外设级 | 显存、起始行与光标、dmem 四种位宽、栈顶、LED 与开关、PS/2、FIFO 语义、串口 MMIO |
 | `gfx_tb.v` | 外设级 | 调色板读回、帧缓冲字节写、清屏引擎周期数、2 倍放大、字符叠加 |
+| `gpu_tb.v` | 模块级 | GPU M1 命令 FIFO、清屏、屏幕空间三角形、统计、fence、RGB565 扫描输出 |
+| `gpu3d_tb.v` | 模块级 | GPU M2 矩阵透视、背面剔除、Z-buffer、深度清除、平面光照 |
+| `gpu_bunny_tb.v` | 模块级 | GPU M2 兔子整帧统计（tri=776，pix=21991）和代表像素 |
 | `audio_tb.v` | 外设级 | 48kHz 采样数、A4 音高、包络上升与释放、PWM 载波与中点占空比、高阻静音 |
 | `rv32im_tb.v` | CPU 级 | 37 个乘除法结果，含负数、除零、`INT_MIN / -1` |
 | `csr_tb.v` | CPU 级 | CSR 读写与冒险、ecall/ebreak、非法指令、非对齐访存、外部中断入口 |

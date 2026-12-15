@@ -4,13 +4,23 @@
 
 ## 实施状态
 
-2026-12-11 完成 M0 与 M1 的 RTL、驱动和本地仿真，尚未上板。
+2026-12-15 完成 M2 的 RTL、驱动、本地仿真、工程构建和上板检查；时序尚未收敛，等待下一轮处理。
 
-- M0：字符显存在 `cpu_clk` 写、读出后由 `pclk` 寄存一拍再查字模，图形通路补一拍保持对齐。字符显存保持分布式 RAM，改成 Block RAM 时 Vivado 2022.1 综合会崩（`synth_design -top sys_video` 在存储器推断阶段 `EXCEPTION_ACCESS_VIOLATION`），加寄存器已经切断 Path 61，不需要 BRAM。`gfx_tb`、`sys_mmio_tb`、`sys_top_tb`、`sys_game_tb` 在 iverilog 下通过。
-- M1：新增 `exp1_system/sys_gpu.v`，实现 16 项异步命令 FIFO、CLEAR、屏幕空间实心三角形、320×240 RGB565 帧缓冲、2 倍扫描输出、fence、场同步计数和统计计数器。`tests/gpu_tb.v` 覆盖清屏、三角形内外像素、PRESENT 统计、fence 和 RGB565 到 RGB444 的扫描输出；统计项 0 记录上一帧 GPU 忙碌的 100MHz 周期数。
-- 驱动：`sw/gpu.c`、`sw/gpu.h` 提供命令打包、清屏、三角形、PRESENT、fence 和统计读取；终端命令 `gpu` 跑 5 秒旋转三角形演示，`gpu off` 关闭。
+- M0：字符显存读写都在 `pclk` 域，读出组合取数，字模输出后寄存三级，图形和 GPU 扫描同步补拍。显存保持分布式 RAM；在 `pclk` 时钟块里寄存 RAM 输出或改成 Block RAM 都会让 Vivado 2022.1 在存储器推断阶段崩溃。Path 61 已切断，`top_row` 也先同步到 `pclk` 再参与地址计算。
+- M1：新增 `exp1_system/sys_gpu.v`，实现 16 项异步命令 FIFO、CLEAR、屏幕空间实心三角形、320×240 RGB565 帧缓冲、2 倍扫描输出、fence、场同步计数和统计计数器。三角形 setup 拆成钳位、面积、绕向交换、边向量和包围盒、剔除五拍。2026-12-12 上板确认三个旋转三角形、59fps 和统计输出，打砖块正常。
+- M2：`sys_gpu.v` 内新增 `gpu_xform`、`gpu_udiv48`、`gpu_zbuf`，`gpu_core` 增加索引三角形通路。
+  - 新增命令 `MATRIX`（0x05，16 字）、`LIGHT`（0x06）、`DRAW`（0x07）、`DEPTH`（0x08）。
+  - 顶点变换用 4 个乘法器并行计算 4×4 Q16.16 矩阵的 4 行，4 拍累加，再用 48 拍无符号除法求 1/w；屏幕坐标由 $X/W$、$Y/W$ 映射，深度取 1/w 线性插值，8 位深度 0 最远、255 最近。
+  - 背面剔除按屏幕空间有向面积，逆时针为正；平面光照用三角形描述里的预计算面法线与软件每帧转入物体空间的光方向点积，再加环境光和 RGB565 基色。
+  - 兔子模型由 `tools/obj2scene.py` 从 `tools/bunny.ply` 顶点聚类减面到 941 个顶点、1893 个三角形；顶点和三角形分别存入 1024×128 和 2048×128 的 Block ROM，由 `bunny_vtx.hex`、`bunny_tri.hex` 初始化。
+  - 驱动 `gpu` 命令进入兔子查看器：鼠标拖动旋转，2 秒无鼠标输入后自动旋转，任意键退出并打印统计；`gpu demo` 保留 M1 三个三角形；统计项 0 打印除数改为 10000，按 x100us 显示。
+  - 验证：`gpu3d_tb` 检查矩阵透视、背面剔除、Z-buffer 和光照；`gpu_bunny_tb` 渲染整帧兔子并检查 tri=776、pix=21991 和代表像素；另与 Python 定点金标准逐像素比对，76800 像素中 0 个不同，GPU 忙碌 580175 周期约 5.8ms。
+  - 与计划的差异：M2 仍用单像素光栅而不是 2×2 四路，实测 5.8ms/帧，留到后续优化；面法线离线预计算存入三角形描述，不读顶点法线；近平面裁剪仍留到 M3，w≤0 的三角形在 M2 直接丢弃；`TRI` 屏幕空间命令保留用于回归测试。
+- M2 上板：`gpu` 显示旋转兔子并打印帧率与统计，其它功能正常；三角形边缘有锯齿，旋转时有轻微抖动，来自 320×240 内部渲染的 2 倍最近邻放大、二值覆盖测试和整数顶点坐标舍入。
+- M2 工程构建：工程模式 `synth_1` 和 `impl_1` 完成并生成比特流。功耗与面积：LUT 23719/63400（37.41%），LUT as Memory 12980/19000（68.32%），寄存器 5401/126800（4.26%），Block RAM Tile 132.5/135（98.15%），DSP 44/240（18.33%）；DRC 0 Errors、111 Warnings（DSP 流水建议和 9 条 BUFG 连接建议）。时序：WNS -0.046ns、TNS -0.208ns，9 个失败端点集中在颜色计算、边函数 e0 和屏幕坐标钳位；保持时间满足，CPU 和 pclk 时钟域分别有 1.234ns 和 20.688ns 余量。M2 的 WNS 尚未达到不小于 0，Block RAM 也超过计划的 130/135 目标，下一步先处理这两项再进入 M3。
+- 驱动：`sw/gpu.c`、`sw/gpu.h` 提供命令打包、矩阵、光照、深度、索引绘制、PRESENT、fence 和统计读取；`gpu` 兔子查看器，`gpu demo` 三三角形演示，`gpu off` 关闭。
 - 与计划的差异：M1 的三角形先用屏幕空间坐标，顶点变换和 `DRAW_INDEXED` 留到 M2；新增 `GPU_CTRL`（`0x1C`）的 bit0 作为显示使能，避免和旧图形层抢显示。
-- 下一步：上板检查 M0/M1，确认 WNS 与画面；然后进入 M2 的顶点变换、背面剔除、Z-buffer 和兔子模型。
+- 下一步：等待用户命令。先收敛 M2 时序并评估 Block RAM 压缩方案，再进入 M3 的近平面裁剪、透视校正纹理、逐顶点光照和雾。
 
 ## 0. 目标与范围
 
@@ -106,7 +116,7 @@ GPU ── 帧缓冲 TDP ── 扫描输出 ── 两倍放大 ── 字符�
 | `pclk` | 25MHz | VGA 时序、帧缓冲读口、字符层、扫描输出 |
 | `cpu_clk` | 25MHz | CPU、总线、外设、命令 FIFO 写侧 |
 
-CPU 保持 25MHz，避免动 64KB LUTRAM 数据存储器的读路径。GPU 命令跨域用 16 项异步 FIFO，Gray 码指针，写侧 `cpu_clk`，读侧 `clk100`。GPU 帧缓冲用 Block RAM，读口在 `pclk`；字符显存保持分布式 RAM，写口 `cpu_clk`，读出后由 `pclk` 寄存器采样。
+CPU 保持 25MHz，避免动 64KB LUTRAM 数据存储器的读路径。GPU 命令跨域用 16 项异步 FIFO，Gray 码指针，写侧 `cpu_clk`，读侧 `clk100`。GPU 帧缓冲用 Block RAM，读口在 `pclk`；字符显存保持分布式 RAM，读写都在 `pclk` 域，读出组合取数，字模输出后寄存三级。
 
 复位沿用现有上电计数，按域各打两拍。GPU 复位释放晚于时钟稳定，命令 FIFO 清空后再接收命令。
 
@@ -193,10 +203,13 @@ GPU 内部存储不映射到 CPU 地址空间。关卡和模型在综合时通�
 
 这条路径不是约束写错。`cpu_clk` 的下降沿在 10ns，`pclk` 的上升沿在 20ns，字符显存又在 `negedge cpu_clk` 写入，所以写时钟到像素时钟只有 10ns。路径本身是异步读的分布式 RAM 加 12 位字模选择器，97 个负载，10 级逻辑，10ns 内走不完。
 
-修复分两步：
+修复：
 
-1. 立即修复：在 `pclk` 域给 `vga_char` 加一级寄存，把 `charmem → font_rom → t1_font` 切成 `charmem → vga_char_reg` 和 `vga_char_reg → font_rom → t1_font` 两段。第二段是 `pclk` 到 `pclk`，有 40ns；第一段只剩存储器访问，10ns 足够。图形通路同步加一拍，保持文字与图形对齐。
-2. 结构修复：字符显存保持分布式 RAM，读出后由 `pclk` 寄存器采样，`charmem → 寄存器` 和 `寄存器 → font_rom → t1_font` 两段各自满足 40ns。曾尝试改成 4096×8 的真双口 BRAM，Vivado 2022.1 在 `sys_video` 的存储器推断阶段直接崩溃，因此放弃。
+1. 字符显存的写口改到 `pclk` 域。`char_we`、`char_waddr`、`char_wdata` 在 `cpu_clk` 周期内保持整拍稳定，`pclk` 上升沿落在周期内 30ns 处，建立时间 30ns、保持时间 10ns。显存读写同域后，从地址到字模输出的整条路径是 `pclk` 到 `pclk` 的 40ns。
+2. 显存读出保持组合，寄存级放在字模输出之后，三级 `s1_font/s2_font/s3_font` 与光标、有效信号对齐。不要在 `pclk` 时钟块里寄存分布式 RAM 的输出：Vivado 2022.1 会尝试把它推断成同步读端口，在存储器推断阶段直接 `EXCEPTION_ACCESS_VIOLATION`。把显存改成 Block RAM 的尝试也会崩溃。当前写法避开这两种推断。
+3. `top_row` 由 `cpu_clk` 域写入，先打一拍到 `pclk` 再参与显存地址和光标行比较，避免这条跨时钟路径绕过显存地址寄存器。
+
+综合实现后还要处理 GPU 的三角形 setup。初始报告里 `arg → 钳位 → 面积乘法 → r_area` 和 `r_area → 交换 → 包围盒 → r_xmin` 两组组合链都超过 10ns。setup 拆成钳位、面积、绕向交换、边向量和包围盒、剔除五拍，`tri_count` 在包围盒寄存之后再判断。实现阶段加 `phys_opt_design`，布局用 `ExtraTimingOpt`，布线用 `Explore`，最终 `report_timing_summary` 的 WNS 为 +0.419ns。
 
 不要用 `set_false_path` 或 `set_multicycle_path` 把这条路径藏掉。GPU 的扫描输出和字符层都在 `pclk` 域，这一期必须把视频通路做成干净的同步管线。
 
@@ -206,31 +219,22 @@ GPU 内部存储不映射到 CPU 地址空间。关卡和模型在综合时通�
 
 ### 6.1 顶点格式
 
-每个顶点 16 字节：
+M2 实际使用的顶点每个 16 字节，按 32 位字打包：`w0 = {y[15:0], x[15:0]}`，`w1 = {16'h0, z[15:0]}`，`w2 = {v[15:0], u[15:0]}`，`w3 = {8'h0, nz[7:0], ny[7:0], nx[7:0]}`。顶点法线和 UV 暂存，M3 再使用。
 
-| 字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `pos` | int16 × 3 | 模型坐标，缩放因子在场景头里 |
-| `normal` | int8 × 3 | 法线，归一化到 127 |
-| `uv` | int16 × 2 | 纹理坐标，8.8 定点 |
-| `pad` | int8 × 3 | 对齐 |
-
-索引是 uint16，三角形按索引取顶点。2000 个顶点加 3000 个三角形约 50KB，占 8 块 BRAM。
+三角形描述每个 16 字节：`w0 = {idx1[15:0], idx0[15:0]}`，`w1 = {16'h0, idx2[15:0]}`，`w2 = {8'h0, nz[7:0], ny[7:0], nx[7:0]}` 是预计算的面法线，`w3` 保留。当前兔子是 941 个顶点、1893 个三角形，顶点 ROM 1024×128 占 4 块 RAMB36，三角形 ROM 2048×128 占 8 块 RAMB36。
 
 ### 6.2 顶点变换与裁剪
 
-- 4×4 矩阵乘向量，16.16 定点，四路并行，每个顶点约 16 拍。
-- 输出裁剪空间坐标和 $1/w$，透视除法在 setup 前完成。
-- 近平面裁剪用 Sutherland-Hodgman，只裁近平面；远平面、左右上下用 guard band 交给光栅，避免在顶点阶段生成过多新顶点。
-- 背面剔除用屏幕空间有向面积，逆时针为正面。
+- M2 用 4 个 32×18 乘法器并行计算 4 行，每行 4 个分量 5 拍累加完，再用一个 48 拍的无符号逐位除法器求 $1/w$，之后用 32 位乘法和移位做 $X/W$、$Y/W$ 与屏幕映射。
+- 输出裁剪空间坐标和 $1/w$，透视除法在 setup 前完成；深度把 1/w 线性映射到 8 位。
+- 近平面裁剪（Sutherland-Hodgman）留到 M3，M2 对 $w \le 0$ 的三角形直接丢弃；远平面、左右上下交给光栅的包围盒和坐标钳位。
+- 背面剔除用屏幕空间有向面积，面积为正（屏幕上逆时针）为正面。
 
 ### 6.3 光栅
 
-- 2×2 四边形遍历，四路边函数并行，每周期一个 quad。
-- 帧缓冲和深度缓冲按 $x \bmod 2$、$y \bmod 2$ 分四组，一个 quad 正好落在四个组，避免端口冲突。
-- 深度用 8 位 $1/w$ 编码，近远平面按场景调整；出现 z 冲突时再升级到 16 位。
-- 属性用 $1/w$ 线性插值，纹理坐标、法线、世界坐标各一组。
-- 三角形 setup 计算边函数系数、面积倒数和属性梯度，约 200 拍每个三角形。
+- M2 先保留 M1 的单像素边函数遍历，每周期处理一个像素；2×2 四边形四路边函数并行留到后续优化，实测一帧 776 个正面三角形耗时 580175 个 100MHz 周期，约 5.8ms，满足 60fps 预算。
+- 深度用 8 位 $1/w$ 线性映射，0 最远、255 最近，16 位字放两个像素；帧缓冲是 32 位字放两个 RGB565 像素。三角形 setup 用 48 位除法器算深度对 x、y 的梯度，光栅时用加法器增量更新。
+- M3 再加 2×2 四路、属性插值（纹理坐标、法线、世界坐标）和三角形 setup 的属性梯度。
 
 ### 6.4 片元
 
@@ -326,40 +330,40 @@ CPU 不作为这一期的主攻，但在 GPU 跑通后按下面的顺序做：
 
 ## 12. 构建文件清单
 
-RTL：
+M2 当前的 8 个 RTL 文件：
 
 ```text
 exp1_system/
-├── sys_top.v            顶层，新增 GPU 例化
-├── sys_bus.v            总线，新增 GPU 寄存器窗口
-├── sys_gpu.v            GPU 总线胶合与异步命令 FIFO
-├── gpu_top.v            命令处理器与 pass 调度
-├── gpu_vertex.v         顶点取指、变换、光照、裁剪
-├── gpu_setup.v          边函数与属性梯度
-├── gpu_raster.v         2×2 光栅与深度测试
-├── gpu_frag.v           四路 SIMD 着色器
-├── gpu_tex.v            纹理取指与混合
-├── gpu_shadow.v         阴影 pass
-├── gpu_fb.v             帧缓冲、深度缓冲、TDP 读写
-├── gpu_scanout.v        pclk 扫描输出、放大、字符叠加
-├── rv32ip.v             现有 CPU
+├── sys_top.v            顶层，GPU 例化和六个 $readmemh 路径参数
+├── sys_bus.v            总线、数据存储器、GPU 寄存器窗口
+├── sys_gpu.v            GPU 命令 FIFO、gpu_core、gpu_xform、gpu_udiv48、gpu_zbuf、gpu_fb、扫描输出
+├── sys_video.v          字符显存与字模、VGA、旧图形层
+├── rv32ip.v             RV32IM CPU
 ├── sys_keyboard.v
 ├── sys_serial.v
-└── sys_audio.v
+├── sys_audio.v
+└── sys_top.xdc          引脚约束，不新增引脚
 ```
 
 数据文件：
 
 ```text
-bunny_vtx.hex      顶点
-bunny_idx.hex      索引
-tex_atlas.hex      纹理页
-shader_solid.hex   着色器微码
-shader_matcap.hex
-vga_font.txt       现有字模
+main.hex           指令存储器初始化
+main_d.hex         数据存储器初始化，补齐到 16384 字
+vga_font.txt       字模
+sine256.hex        音频正弦表
+bunny_vtx.hex      941 个兔子顶点
+bunny_tri.hex      1893 个三角形索引和面法线
 ```
 
-约束仍是 `sys_top.xdc`，不新增引脚。构建清单和生成脚本同步到 `exp1_system/README.md`。
+生成脚本：
+
+```text
+tools/obj2scene.py + tools/bunny.ply -> bunny_vtx.hex, bunny_tri.hex, sw/bunny_scene.h
+tools/elf2hex.py                       clang/lld 生成的 main.elf -> main.hex, main_d.hex
+```
+
+M3 以后计划新增的 `gpu_tex.v`、`gpu_frag.v`、`gpu_shadow.v`、片元微码和纹理数据尚未创建；目前 GPU 仍集中在 `sys_gpu.v` 一个文件里，等阶段变复杂时再拆分。构建清单已在 `exp1_system/README.md` 同步。
 
 ## 13. 参考资料
 

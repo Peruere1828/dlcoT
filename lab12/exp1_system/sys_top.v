@@ -10,15 +10,15 @@
 //   sys_bus.v      数据存储器、总线译码、字符显存写口、键盘 FIFO、外设寄存器、
 //                  鼠标寄存器与中断控制器
 //   sys_video.v    VGA 时序、字符显存与字模、图形帧缓冲与调色板
-//   sys_gpu.v      GPU 命令 FIFO、清屏、实心三角形、RGB565 帧缓冲与扫描输出
+//   sys_gpu.v      GPU 命令 FIFO、顶点变换、Z-buffer、兔子模型、RGB565 帧缓冲与扫描输出
 //   sys_keyboard.v PS/2 帧接收与扫描码转 ASCII
 //   sys_serial.v   串口收发、字节转键盘码、串口鼠标包解析、硬件加载器
 //   sys_audio.v    双通道正弦波、包络与 8 位 PWM 音频
 //
 // 数据文件: main.hex 指令初始化, main_d.hex 数据初始化, vga_font.txt 字模,
-// sine256.hex 正弦表. 这些文件也要加入工程, 顶层设为 sys_top.
-// $readmemh 的默认路径是相对的, Vivado 找不到时用下面的四个字符串参数
-// 改成绝对路径.
+// sine256.hex 正弦表, bunny_vtx.hex 兔子顶点, bunny_tri.hex 兔子三角形.
+// 这些文件也要加入工程, 顶层设为 sys_top. $readmemh 的默认路径是相对的,
+// Vivado 找不到时用下面的六个字符串参数改成绝对路径.
 //
 // 板上操作:
 //   CPU_RESETN 或 BTNC 复位, 复位后屏幕清空并显示提示符
@@ -75,8 +75,8 @@
 // 就复位 CPU 并接管指令/数据存储器写端口, 协议见 sys_serial.v 的注释.
 //
 // 时钟: 100MHz 四分频, CPU 与 VGA 都用 25MHz, GPU 直接用 100MHz.
-// 字符显存在 cpu_clk 写、在 pclk 读出后寄存一拍再查字模, 图形和 GPU
-// 扫描通路也各补一拍, 像素通路统一延迟三拍.
+// 字符显存读写都在 pclk 域, 读出组合取数, 字模输出后寄存三级; 图形和 GPU
+// 扫描通路同步补拍, 像素通路统一延迟三拍.
 //
 // 时序约定与 lab10 相同: CPU 在时钟上升沿读指令/读数据存储器/写寄存器堆,
 // 下降沿更新 PC 和段寄存器并写数据存储器. 外设寄存器写在下降沿, 读是组合的.
@@ -87,16 +87,20 @@ module sys_top #(
     parameter integer AUD_DEFAULT_VOL = 32, // 音频复位默认音量 0-255
     // $readmemh 的初始化文件. 默认用相对路径, iverilog 在 exp1_system 目录下运行.
     // Vivado 在工程目录下综合时找不到相对路径, 可以在综合设置的
-    // Generics/Parameters 里把这四个参数改成绝对路径, 例如
+    // Generics/Parameters 里把这六个参数改成绝对路径, 例如
     //   MAIN_HEX_FILE   = "D:/Code/vivado/lab12/main.hex"
     //   MAIN_D_HEX_FILE = "D:/Code/vivado/lab12/main_d.hex"
     //   FONT_FILE       = "D:/Code/vivado/lab12/vga_font.txt"
     //   SINE_FILE       = "D:/Code/vivado/lab12/sine256.hex"
+    //   VTX_FILE        = "D:/Code/vivado/lab12/bunny_vtx.hex"
+    //   TRI_FILE        = "D:/Code/vivado/lab12/bunny_tri.hex"
     // Verilog 字符串里用正斜杠, 不要用反斜杠.
     parameter [8*255:0] MAIN_HEX_FILE   = "main.hex",
     parameter [8*255:0] MAIN_D_HEX_FILE = "main_d.hex",
     parameter [8*255:0] FONT_FILE       = "vga_font.txt",
-    parameter [8*255:0] SINE_FILE       = "sine256.hex"
+    parameter [8*255:0] SINE_FILE       = "sine256.hex",
+    parameter [8*255:0] VTX_FILE        = "bunny_vtx.hex",
+    parameter [8*255:0] TRI_FILE        = "bunny_tri.hex"
 ) (
     input  wire        CLK100MHZ,
     input  wire        CPU_RESETN,
@@ -487,7 +491,10 @@ module sys_top #(
         .vga_b         (VGA_B)
     );
 
-    sys_gpu u_gpu (
+    sys_gpu #(
+        .VTX_FILE      (VTX_FILE),
+        .TRI_FILE      (TRI_FILE)
+    ) u_gpu (
         .clk100        (CLK100MHZ),
         .reset100      (reset_raw),
         .pclk          (pclk),

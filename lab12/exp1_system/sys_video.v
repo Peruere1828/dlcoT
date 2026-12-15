@@ -10,8 +10,8 @@
 // 图形层是 320x240、8 位索引色, 每像素放大成 2x2, 调色板 256 项 RGB444.
 // 字符层叠在图形层上面: 字模点亮的像素一律是白色, 其余像素显示图形颜色.
 //
-// 字符显存在 cpu_clk 写、在 pclk 读出后寄存, 图形帧缓冲是 Block RAM.
-// 字符读数据、图形调色板和 GPU 扫描各自再补一拍, 三条通路相对像素坐标
+// 字符显存的读写都在 pclk 域, 读出保持组合, 字模输出后再寄存三级;
+// 图形帧缓冲是 Block RAM. 字符、图形和 GPU 扫描三条通路相对像素坐标
 // 统一延迟三拍, 文字和画面才能对齐.
 // ----------------------------------------------------------------------
 module sys_video #(
@@ -81,13 +81,14 @@ module sys_video #(
     // 字符显存与字模
     // ------------------------------------------------------------------
 
-    // 字符显存在 cpu_clk 写, 读出后由 pclk 寄存器采样. 读本身是异步的,
-    // 长路径由后面的 disp_char 寄存器切断, 不需要 Block RAM. CPU 不读字符
-    // 显存, 读回值固定为 0.
+    // 字符显存写口在 pclk 域采样总线电平. char_we/char_waddr/char_wdata
+    // 在 cpu_clk 周期内保持整拍稳定, pclk 上升沿落在周期内 30ns 处, 建立
+    // 和保持都够. 读写同域后显存按分布式 RAM 推断, 字模输出再打拍, 不需要
+    // Block RAM. CPU 不读字符显存, 读回值固定为 0.
     (* ram_style = "distributed" *) reg [7:0] charmem [0:4095];
 
     // 软件启动时会把整屏写成 0, 这里不用 initial 初始化.
-    always @(posedge clk)
+    always @(posedge pclk)
         if (char_we)
             charmem[char_waddr] <= char_wdata;
 
@@ -96,32 +97,30 @@ module sys_video #(
     wire [4:0] v_row  = vga_v[8:4];      // 0~29
     wire [3:0] v_line = vga_v[3:0];      // 字符内行号 0~15
 
-    // 起始行寄存器把 32 行显存当作环形缓冲
-    wire [5:0] row_sum   = {1'b0, top_row} + {1'b0, v_row};
+    // 起始行寄存器把 32 行显存当作环形缓冲. top_row 由 cpu_clk 域写入,
+    // 这里先打一拍再参与显存地址, 避免 cpu_clk 到 pclk 的地址路径被拉长.
+    reg [4:0] top_row_p;
+    always @(posedge pclk)
+        if (pclk_reset)
+            top_row_p <= 5'd0;
+        else
+            top_row_p <= top_row;
+
+    wire [5:0] row_sum   = {1'b0, top_row_p} + {1'b0, v_row};
     wire [4:0] disp_phys = row_sum[4:0];
 
-    reg [7:0] disp_char;
-    reg [3:0] disp_line;
-    reg [3:0] disp_pix_col;
-
-    // 显存读出保持组合, 不要写成在 pclk 时钟块里直接索引存储器. 后者会让
-    // Vivado 尝试把 disp_char 当作这个分布式 RAM 的同步读寄存器, 而它的
-    // 写时钟是 cpu_clk, 两个时钟对不上.
-    wire [7:0] char_q = charmem[{disp_phys, char_col}];
-
-    always @(posedge pclk) begin
-        disp_char    <= char_q;
-        disp_line    <= v_line;
-        disp_pix_col <= pix_col;
-    end
+    // 显存读出保持组合, 不要在 pclk 时钟块里直接索引存储器再寄存输出:
+    // 那个写法会让 Vivado 2022.1 在存储器推断阶段崩溃. 长路径改由字模
+    // 输出的寄存器切断, 从显存地址到 s1_font 是一段完整的 pclk 周期.
+    wire [7:0] vga_char = charmem[{disp_phys, char_col}];
 
     // 字模 ROM: 地址 {ASCII, 行号}, 每行 12 bit, bit0 为最左侧点.
-    // 读是组合的, Vivado 只能把它做成分布式 ROM; 如果多一拍, 文字和图形就错位.
+    // 读是组合的, Vivado 只能把它做成分布式 ROM.
     reg [11:0] font_rom [0:4095];
     initial $readmemh(FONT_FILE, font_rom);
 
-    wire [11:0] font_row = font_rom[{disp_char, disp_line}];
-    wire        font_bit = font_row[disp_pix_col];
+    wire [11:0] font_row = font_rom[{vga_char, v_line}];
+    wire        font_bit = font_row[pix_col];
 
     // 光标: 约 1.5Hz 闪烁的下划线
     reg [25:0] blink_cnt;
@@ -132,7 +131,7 @@ module sys_video #(
     // 光标寄存器里的行号是显存的物理行, 屏幕行 = 物理行 - top_row
     wire [4:0]  cur_row_phys = cursor[11:7];
     wire [6:0]  cur_col      = cursor[6:0];
-    wire [5:0]  cur_row_diff = {1'b0, cur_row_phys} - {1'b0, top_row};
+    wire [5:0]  cur_row_diff = {1'b0, cur_row_phys} - {1'b0, top_row_p};
     wire [4:0]  cur_disp_row = cur_row_diff[4:0];
     wire        cur_row_vis  = (cur_row_diff[5] == 1'b0) && (cur_disp_row < 5'd30);
     wire        cursor_here  = valid && cur_row_vis &&
@@ -170,9 +169,8 @@ module sys_video #(
     // ------------------------------------------------------------------
     // 像素合成
     //
-    // 字符显存改成 pclk 域寄存器读以后, 字符通路相对像素坐标延迟三拍:
-    // 显存读(1) + 字模选择(2) + 两级寄存(3). 图形通路同步补一拍, 保证
-    // 文字和图形对齐.
+    // 字符显存读、字模选择和三级寄存都在 pclk 域, 文字相对像素坐标延迟
+    // 三拍. 图形通路同步补一拍, 保证文字和图形对齐.
     // ------------------------------------------------------------------
 
     reg [11:0] gfx_rgb_d;
@@ -186,7 +184,7 @@ module sys_video #(
     reg s1_valid, s1_hs, s1_vs, s1_cursor, s1_col_ok;
     reg s2_valid, s2_hs, s2_vs, s2_cursor, s2_col_ok;
     reg s3_valid, s3_hs, s3_vs, s3_cursor, s3_col_ok;
-    reg s1_font, s2_font;
+    reg s1_font, s2_font, s3_font;
 
     wire pix_valid = s3_valid;
 
@@ -204,6 +202,7 @@ module sys_video #(
             s2_cursor <= 1'b0;
             s2_col_ok <= 1'b0;
             s2_font   <= 1'b0;
+            s3_font   <= 1'b0;
             s3_valid  <= 1'b0;
             s3_hs     <= 1'b0;
             s3_vs     <= 1'b0;
@@ -229,6 +228,7 @@ module sys_video #(
             s3_vs     <= s2_vs;
             s3_cursor <= s2_cursor;
             s3_col_ok <= s2_col_ok;
+            s3_font   <= s2_font;
         end
     end
 
@@ -243,8 +243,8 @@ module sys_video #(
     always @(posedge pclk)
         gpu_mode_sync <= {gpu_mode_sync[0], gpu_mode};
 
-    // 字模通路比光标/有效信号多一级寄存, 取 s2_font 与 s3_* 对齐
-    wire        text_on = (s2_font | s3_cursor) & s3_col_ok;
+    // 字模、光标、有效信号都在第三级寄存, 三者对齐
+    wire        text_on = (s3_font | s3_cursor) & s3_col_ok;
     wire [11:0] pix_rgb = text_on ? 12'hFFF
                         : gpu_mode_sync[1] ? gpu_rgb
                         : mode_sync[1] ? gfx_rgb_d
@@ -439,7 +439,7 @@ module sys_gfx (
     // 帧缓冲
     // ------------------------------------------------------------------
 
-    (* ram_style = "block" *) reg [31:0] gfb [0:FB_WORDS-1];
+    (* ram_style = "block", ram_decomp = "power" *) reg [31:0] gfb [0:FB_WORDS-1];
 
     wire [14:0] widx  = waddr[16:2];
     wire [1:0]  wlane = waddr[1:0];
