@@ -933,26 +933,26 @@ module sys_top_tb;
         wait_byte_long(29, 0, "g");
 
         // 彩条: 帧缓冲第 0 行
-        if (u_dut.u_video.u_gfx.gfb[0][7:0] !== 8'd1) begin
+        if (u_dut.u_video.u_gfx.gfb0a[0] !== 8'd1) begin
             errors = errors + 1;
             $display("MISMATCH: fb(0,0) = %0d, want 1",
-                     u_dut.u_video.u_gfx.gfb[0][7:0]);
+                     u_dut.u_video.u_gfx.gfb0a[0]);
         end
         // 彩条每条 40 像素宽, 颜色 = 条号 + 1
-        if (u_dut.u_video.u_gfx.gfb[10][7:0] !== 8'd2) begin     // x = 40
+        if (u_dut.u_video.u_gfx.gfb0a[10] !== 8'd2) begin     // x = 40
             errors = errors + 1;
             $display("MISMATCH: fb(40,0) = %0d, want 2",
-                     u_dut.u_video.u_gfx.gfb[10][7:0]);
+                     u_dut.u_video.u_gfx.gfb0a[10]);
         end
-        if (u_dut.u_video.u_gfx.gfb[30][7:0] !== 8'd4) begin     // x = 120
+        if (u_dut.u_video.u_gfx.gfb0a[30] !== 8'd4) begin     // x = 120
             errors = errors + 1;
             $display("MISMATCH: fb(120,0) = %0d, want 4",
-                     u_dut.u_video.u_gfx.gfb[30][7:0]);
+                     u_dut.u_video.u_gfx.gfb0a[30]);
         end
-        if (u_dut.u_video.u_gfx.gfb[79][31:24] !== 8'd8) begin   // x = 319
+        if (u_dut.u_video.u_gfx.gfb3a[79] !== 8'd8) begin   // x = 319
             errors = errors + 1;
             $display("MISMATCH: fb(319,0) = %0d, want 8",
-                     u_dut.u_video.u_gfx.gfb[79][31:24]);
+                     u_dut.u_video.u_gfx.gfb3a[79]);
         end
 
         // 任意键退出, 回到字符终端

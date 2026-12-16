@@ -1,4 +1,4 @@
-/* gpu.c : 3D 图形子系统 M2 演示
+/* gpu.c : 3D 图形子系统 M3 演示
  *
  * M2 硬件支持 4x4 矩阵顶点变换、透视除法、屏幕空间背面剔除、8 位 Z-buffer
  * 和平面光照. gpu 命令进入兔子模型查看器, 鼠标拖动旋转, 任意键退出;
@@ -127,6 +127,20 @@ void gpu_draw(u16 count, u16 color)
     gpu_push((u32)color);
 }
 
+void gpu_tex(int enable)
+{
+    gpu_push(((u32)GPU_OP_TEX) << 24);
+    gpu_push(enable ? 1u : 0u);
+}
+
+void gpu_fog(int near, int far, u16 color)
+{
+    gpu_push(((u32)GPU_OP_FOG) << 24);
+    gpu_push((u32)(near & 0xff));
+    gpu_push((u32)(far & 0xff));
+    gpu_push((u32)color);
+}
+
 /* ------------------------------------------------------------------
  * M1 演示: 三个绕中心旋转的屏幕空间三角形
  * ------------------------------------------------------------------ */
@@ -170,8 +184,14 @@ void gpu_demo(void)
 
     t0 = REG32(TIMER_MS);
 
+    /* PRESENT 在下一个 VSYNC 翻页后才完成, fence 返回即已到帧边界,
+     * 帧率由硬件锁在 60fps, 循环里不再额外等场同步. */
     while (running) {
-        u32 vs;
+        key = getchar();
+        if (key >= 0)
+            break;
+        if ((REG32(TIMER_MS) - t0) >= 5000u)
+            break;
 
         gpu_clear(bg);
         gpu_draw_rotated(angle,       160, 120, RGB565(31, 8, 4));
@@ -185,22 +205,6 @@ void gpu_demo(void)
         }
         frames++;
         angle = (angle + 2u) & 63u;
-
-        /* 等下一帧场同步, 把动画限制在 60fps, 顺便检查键盘 */
-        vs = REG32(GPU_VSYNC);
-        while (REG32(GPU_VSYNC) == vs) {
-            key = getchar();
-            if (key >= 0)
-                break;
-            if ((REG32(TIMER_MS) - t0) >= 5000u) {
-                running = 0;
-                break;
-            }
-        }
-        if (key >= 0)
-            running = 0;
-        if ((REG32(TIMER_MS) - t0) >= 5000u)
-            running = 0;
     }
 
     elapsed = REG32(TIMER_MS) - t0;
@@ -364,11 +368,12 @@ void gpu_bunny_demo(void)
     gpu_fence(++fid);
     gpu_wait_fence(fid, 100);
     gpu_depth(DEPTH_SCALE, DEPTH_BIAS);
+    gpu_tex(1);
+    gpu_fog(120, 20, bg);
 
     t0 = REG32(TIMER_MS);
 
     while (running) {
-        u32 vs;
         int dx, dy;
         u32 btn;
 
@@ -405,15 +410,6 @@ void gpu_bunny_demo(void)
             break;
         }
         frames++;
-
-        vs = REG32(GPU_VSYNC);
-        while (REG32(GPU_VSYNC) == vs) {
-            key = getchar();
-            if (key >= 0) {
-                running = 0;
-                break;
-            }
-        }
     }
 
     elapsed = REG32(TIMER_MS) - t0;

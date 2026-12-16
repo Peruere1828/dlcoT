@@ -1,6 +1,6 @@
 # exp1_system
 
-lab12 计算机系统工程：RV32IM CPU + M 模式中断 + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台、硬件加载器和串口鼠标。图形层上有一个用键盘和鼠标玩的打砖块，另有一个 320×240 RGB565 的 GPU 图形子系统。总体设计见 `../PLAN.md`，3D 规划见 `../PLAN_3D.md`。
+lab12 计算机系统工程：RV32IM CPU + M 模式中断 + 字符显存 + PS/2 键盘 + VGA 显示 + PWM 音频，跑 C 语言终端程序；J6 的 USB-UART 提供 115200 串口控制台、硬件加载器和串口鼠标。图形层上有一个用键盘和鼠标玩的打砖块，另有一个 320×240 RGB444 双缓冲的 GPU 图形子系统。总体设计见 `../PLAN.md`，3D 规划见 `../PLAN_3D.md`。
 
 ## 1. 构建文件清单
 
@@ -12,7 +12,7 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `rv32ip.v` | RV32IM 五段流水线 CPU，M 扩展乘除法、M 模式 CSR、同步异常和机器外部中断 |
 | `sys_bus.v` | 64KB 数据存储器、总线译码、键盘 FIFO、显存与图形写选通、外设寄存器 |
 | `sys_video.v` | 640×480 VGA 时序、字符显存与字模、320×240 图形层与调色板、像素合成 |
-| `sys_gpu.v` | GPU 命令 FIFO、4x4 顶点变换、透视除法、背面剔除、Z-buffer、平面光照、RGB565 帧缓冲、扫描输出与统计 |
+| `sys_gpu.v` | GPU 命令 FIFO、4x4 顶点变换、近平面裁剪、透视除法、背面剔除、Z-buffer、逐顶点光照、透视校正纹理、雾、RGB444 双缓冲帧缓冲、扫描输出与统计 |
 | `sys_keyboard.v` | PS/2 帧接收与扫描码转 ASCII |
 | `sys_serial.v` | 115200 串口收发、字节转键盘控制码、硬件加载器 |
 | `sys_audio.v` | 双通道正弦波、包络、48kHz 采样与 8 位 PWM，开漏音频输出 |
@@ -20,11 +20,12 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `main.hex` | 指令存储器初始化，`sw/Makefile` 生成 |
 | `main_d.hex` | 数据存储器初始化，`sw/Makefile` 生成，已补齐到 16384 字 |
 | `vga_font.txt` | 256 字符 × 16 行字模，从 `lab11/exp1_charterm/vga_font.txt` 复制，即林同学修正过的版本 |
-| `bunny_vtx.hex` | 941 个兔子顶点，每个 16 字节，`tools/obj2scene.py` 从 `tools/bunny.ply` 生成 |
-| `bunny_tri.hex` | 1893 个兔子三角形索引和面法线，每个 16 字节，`tools/obj2scene.py` 生成 |
+| `bunny_vtx.hex` | 975 个兔子顶点，每个 16 字节，`tools/obj2scene.py` 从 `tools/bunny.ply` 生成 |
+| `bunny_tri.hex` | 1904 个兔子三角形索引和面法线，每个 16 字节，`tools/obj2scene.py` 生成 |
+| `tex_atlas.hex` | 256×256 RGB332 纹理图集，`tools/make_texture.py` 生成 |
 | `sys_top.xdc` | 引脚约束，引脚全部从仓库根目录 `ref.xdc` 复制，含串口 C4/D4/D3/E5 与音频 A11/D12 |
 
-`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`bunny_vtx.hex`、`bunny_tri.hex` 必须作为设计源文件一起加入工程。`$readmemh` 的路径按 Vivado 的运行目录解析，不是按源文件目录；默认的相对路径在 iverilog 下从 `exp1_system` 运行没问题，在 Vivado 里可能找不到。`sys_top` 有六个字符串参数可以覆盖路径，见 1.1。
+`main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`bunny_vtx.hex`、`bunny_tri.hex`、`tex_atlas.hex` 必须作为设计源文件一起加入工程。`$readmemh` 的路径按 Vivado 的运行目录解析，不是按源文件目录；默认的相对路径在 iverilog 下从 `exp1_system` 运行没问题，在 Vivado 里可能找不到。`sys_top` 有七个字符串参数可以覆盖路径，见 1.1。
 
 ### 1.1 Vivado 找不到 hex 文件
 
@@ -38,9 +39,10 @@ Vivado 工程只需要下面这些文件，顶层设为 `sys_top`：
 | `SINE_FILE` | `sine256.hex` | 音频正弦表初始化 |
 | `VTX_FILE` | `bunny_vtx.hex` | GPU 顶点 ROM 初始化 |
 | `TRI_FILE` | `bunny_tri.hex` | GPU 三角形索引和面法线 ROM 初始化 |
+| `TEX_FILE` | `tex_atlas.hex` | GPU 256×256 RGB332 纹理 ROM 初始化 |
 | `AUD_DEFAULT_VOL` | `32` | 音频复位默认音量，0–255 |
 
-在 Vivado 里把 `sys_top` 设为顶层后，打开 Synthesis Settings 的 Generics/Parameters 页，填上六个文件路径参数的绝对路径；`AUD_DEFAULT_VOL` 是音量，按需修改。Windows 用正斜杠，例如：
+在 Vivado 里把 `sys_top` 设为顶层后，打开 Synthesis Settings 的 Generics/Parameters 页，填上七个文件路径参数的绝对路径；`AUD_DEFAULT_VOL` 是音量，按需修改。Windows 用正斜杠，例如：
 
 ```text
 MAIN_HEX_FILE   = D:/Code/vivado/lab12/main.hex
@@ -49,6 +51,7 @@ FONT_FILE       = D:/Code/vivado/lab12/vga_font.txt
 SINE_FILE       = D:/Code/vivado/lab12/sine256.hex
 VTX_FILE        = D:/Code/vivado/lab12/bunny_vtx.hex
 TRI_FILE        = D:/Code/vivado/lab12/bunny_tri.hex
+TEX_FILE        = D:/Code/vivado/lab12/tex_atlas.hex
 ```
 
 也可以直接在 Tcl Console 里设置：
@@ -61,20 +64,21 @@ set_property generic {
     SINE_FILE="D:/Code/vivado/lab12/sine256.hex"
     VTX_FILE="D:/Code/vivado/lab12/bunny_vtx.hex"
     TRI_FILE="D:/Code/vivado/lab12/bunny_tri.hex"
+    TEX_FILE="D:/Code/vivado/lab12/tex_atlas.hex"
 } [get_filesets sources_1]
 ```
 
-路径换成你工程里六个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
+路径换成你工程里七个文件的实际位置。Verilog 字符串里用 `/`，不要用 `\`；如果一定要用反斜杠，写成 `\\`。参数只影响综合时 `$readmemh` 从哪里读初始化数据，不改变端口和引脚约束。
 
 ### 1.2 上板工程
 
-本机用 `D:\Code\vivado\lab12\lab12.xpr` 上板。工程里的源码副本在 `lab12.srcs/sources_1/new/`，约束在 `lab12.srcs/constrs_1/new/sys_top.xdc`，顶层 `sys_top` 的六个文件参数指向 `D:\Code\vivado\lab12\` 下的数据文件。更新仓库里的 RTL、XDC、`main.hex`/`main_d.hex` 和兔子数据后，把它们同步到工程目录，重新运行 `synth_1` 和 `impl_1`，比特流在 `lab12.runs/impl_1/sys_top.bit`。
+本机用 `D:\Code\vivado\lab12\lab12.xpr` 上板。工程里的源码副本在 `lab12.srcs/sources_1/new/`，约束在 `lab12.srcs/constrs_1/new/sys_top.xdc`，顶层 `sys_top` 的七个文件参数指向 `D:\Code\vivado\lab12\` 下的数据文件。更新仓库里的 RTL、XDC、`main.hex`/`main_d.hex`、兔子数据和纹理后，把它们同步到工程目录，重新运行 `synth_1` 和 `impl_1`，比特流在 `lab12.runs/impl_1/sys_top.bit`。
 
-工程的增量综合已关闭，布局用 `ExtraTimingOpt`，布线用 `Explore`，布线后再跑一次 `phys_opt_design`。2026-12-15 的 M2 构建结果：WNS -0.046ns、TNS -0.208ns，9 个失败端点在 sys_clk_pin 时钟域，保持时间满足；LUT 23719/63400，LUT as Memory 12980/19000，寄存器 5401/126800，Block RAM Tile 132.5/135，DSP 44/240，DRC 0 Errors、111 Warnings。时序尚未收敛，Block RAM 也超过计划的 130/135 目标，下一步先处理这两项再进 M3。
+工程的增量综合已关闭，布局用 `ExtraTimingOpt`，布线用 `Explore`，布线后再跑一次 `phys_opt_design`。2026-12-15 的 M2 构建结果：WNS -0.046ns、TNS -0.208ns，9 个失败端点在 sys_clk_pin 时钟域，保持时间满足；LUT 23719/63400，LUT as Memory 12980/19000，寄存器 5401/126800，Block RAM Tile 132.5/135，DSP 44/240，DRC 0 Errors、111 Warnings。M3 把图形帧缓冲拆成 4 个 8 位存储体、再各自拆成 16384 和 2816 字两段，深度缓冲拆成奇偶两个字节存储体并拆成 32768 和 5632 字两段；GPU 帧缓冲改为 RGB444 双缓冲，RGB444 的高 9 位按 4096 像素一段分成 19 段/页，每段占 1 个 `RAMB36`，两页共 38 个，其余 3 个蓝位用 3 个 1 位存储体，每个低段 4 个、高段 1 个共 15 个，GPU 帧缓冲合计 53 个 `RAMB36`。每个存储体单独写 always，读口无条件寄存后再按页面和地址段选通。最终完整构建结果为 WNS +0.345ns、TNS 0、WHS +0.055ns，保持时间满足；LUT 27977/63400，LUT as Memory 12980/19000，寄存器 9987/126800，Block RAM Tile 131.5/135，其中 `RAMB36` 131 个、`RAMB18` 1 个，DSP 53/240，DRC 0 Errors、135 Warnings，比特流生成成功。
 
 ### 1.3 非工程模式一键构建
 
-`tools/board_build.tcl` 不做工程文件，直接从源码目录读入 8 个 RTL 和 XDC，综合、实现、布线、出比特流，同时把六个初始化文件复制到输出目录，所以不用改顶层参数。输出目录必须放在仓库外；如果上板工程已经占用 `D:\Code\vivado\lab12`，批处理输出换一个目录：
+`tools/board_build.tcl` 不做工程文件，直接从源码目录读入 8 个 RTL 和 XDC，综合、实现、布线、出比特流，同时把七个初始化文件复制到输出目录，所以不用改顶层参数。输出目录必须放在仓库外；如果上板工程已经占用 `D:\Code\vivado\lab12`，批处理输出换一个目录：
 
 ```bash
 vivado -mode batch -nojournal -nolog \
@@ -94,9 +98,11 @@ vivado -mode batch -nojournal -nolog \
 | `tests/csr_tb.v` | CPU 级 CSR、ecall/ebreak、非法指令、非对齐访存和外部中断自检 |
 | `tests/sys_mmio_tb.v` | 外设级自检，不例化 CPU，直接模拟总线时序，含串口、图形、PIC 与鼠标寄存器 |
 | `tests/gfx_tb.v` | 图形层自检，覆盖调色板、字节/半字/字写、清屏引擎、2 倍放大与字符叠加 |
-| `tests/gpu_tb.v` | GPU M1 自检，覆盖异步命令 FIFO、CLEAR、屏幕空间三角形、统计、fence 与 RGB565 扫描输出 |
+| `tests/gpu_tb.v` | GPU 自检，覆盖异步命令 FIFO、CLEAR、屏幕空间三角形、统计、fence、翻页与 RGB444 扫描输出 |
 | `tests/gpu3d_tb.v` | GPU M2 单元自检，用 6 顶点小模型检查矩阵变换、透视、背面剔除、Z-buffer 与光照 |
-| `tests/gpu_bunny_tb.v` | GPU M2 整帧自检，渲染一帧兔子并比对统计项和代表像素 |
+| `tests/gpu_clip_tb.v` | GPU M3 近平面裁剪自检，两顶点在内裁成四边形成两个三角形，全在外面的三角形被跳过 |
+| `tests/gpu_clip1_tb.v` | GPU M3 近平面裁剪自检，单顶点在内裁成一个三角形 |
+| `tests/gpu_bunny_tb.v` | GPU M3 整帧自检，带纹理、逐顶点光照和雾渲染一帧兔子并比对统计项、代表像素和整帧 RGB444 |
 | `tests/audio_tb.v` | 音频自检，覆盖 48kHz 采样、A4 音高、包络、PWM 载波与高阻静音 |
 | `tests/sys_game_tb.v` | 全系统自检，跑串口鼠标、定时器中断、`breakout test` 和真实游戏主循环 |
 | `tests/mines_serial_tb.v` | 全系统自检，串口发 `mines s 7`，检查 ANSI 棋盘和退出 |
@@ -386,11 +392,11 @@ CPU 数据地址 32 位，`sys_bus` 按段译码：
 
 ## 4.1 GPU 图形子系统
 
-`gpu` 命令打开 320×240 RGB565 的 GPU 帧缓冲，硬件按 2 倍放大扫描到 640×480。M2 的 GPU 支持清屏、屏幕空间实心三角形、4×4 矩阵顶点变换、透视除法、屏幕空间背面剔除、8 位深度缓冲和逐面平面光照；模型顶点和三角形索引在综合时从 `bunny_vtx.hex` 和 `bunny_tri.hex` 读入 GPU 的 Block ROM。
+`gpu` 命令打开 320×240 RGB444 双缓冲的 GPU 帧缓冲，硬件按 2 倍放大扫描到 640×480。GPU 内部按 RGB565 计算颜色，写回后台页时截成与 VGA 等效的 RGB444；`PRESENT` 在下一个 VSYNC 上升沿交换前后台页，等翻页完成才结束，随后才处理 `FENCE`，因此下一帧命令一定写入后台页。M3 的 GPU 支持清屏、屏幕空间实心三角形、4×4 矩阵顶点变换、近平面裁剪、透视除法、屏幕空间背面剔除、8 位深度缓冲、逐顶点光照、256×256 RGB332 纹理的透视校正最近邻采样和线性雾；模型顶点、三角形索引和纹理分别在综合时从 `bunny_vtx.hex`、`bunny_tri.hex` 和 `tex_atlas.hex` 读入 GPU 的 Block ROM。
 
 | 命令 | 内容 |
 | :--- | :--- |
-| `gpu`、`gpu bunny` | 兔子模型查看器：鼠标拖动旋转，2 秒无鼠标输入后缓慢自动旋转，任意键退出并打印帧率和统计 |
+| `gpu`、`gpu bunny` | 带纹理的兔子模型查看器：鼠标拖动旋转，2 秒无鼠标输入后缓慢自动旋转，任意键退出并打印帧率和统计 |
 | `gpu demo` | M1 的三个旋转屏幕空间三角形，约 5 秒后打印帧率与统计 |
 | `gpu off` | 关闭 GPU 显示，回到字符模式 |
 
@@ -398,20 +404,24 @@ GPU 命令写在 `0x00E0_0000`，高 8 位是 opcode：
 
 | opcode | 参数 | 作用 |
 | :--- | :--- | :--- |
-| `0x01` | 一个 RGB565 颜色字 | 帧缓冲填色，深度缓冲同时清零 |
+| `0x01` | 一个 RGB565 颜色字 | 后台页填成截断后的 RGB444，深度缓冲同时清零 |
 | `0x02` | `{y0,x0}`、`{y1,x1}`、`{y2,x2}`、颜色 | 屏幕空间实心三角形，不做深度测试 |
-| `0x03` | 无 | `PRESENT`，锁存统计并置帧结束 |
+| `0x03` | 无 | `PRESENT`，锁存统计，下一个 VSYNC 交换前后台页并置帧结束 |
 | `0x04` | 帧号 | `FENCE`，完成时更新 fence 帧号 |
 | `0x05` | 16 个字 | 4×4 Q16.16 矩阵，行主序 |
 | `0x06` | 光 x、y、z 和 ambient | 物体空间光方向 Q8.8 三轴，低 6 位为环境光 |
 | `0x07` | 三角形数、RGB565 基色 | 从索引缓冲画前 N 个三角形 |
 | `0x08` | `{bias[31:16], scale[15:0]}` | 1/w 到 8 位深度的线性映射参数 |
+| `0x09` | 1 或 0 | 打开或关闭纹理采样 |
+| `0x0A` | near、far、RGB565 颜色 | 线性雾，深度大于等于 near 不加雾，小于等于 far 加满 |
 
 命令经 16 项异步 FIFO 从 25MHz 的 CPU 时钟域送到 100MHz 的 GPU 时钟域。`GPU_STATUS` bit0 是 FIFO 满，bit1 是忙碌，bit2 是帧结束；`GPU_FENCE` 写帧号，读回该帧号表示命令已经执行完；`GPU_STATS_IDX` 选择统计项，`GPU_STATS_DAT` 读值，统计项 0 到 4 依次是上一帧 GPU 忙碌周期数、三角形数、像素数、FIFO 溢出次数和命令字数。统计项 0 的单位是 100MHz 周期，软件除以 10000 后按 x100us 打印。
 
-顶点变换和光栅都在 `sys_gpu.v` 内：4 个乘法器并行计算矩阵的四行，4 拍累加完一个顶点，再用 48 拍逐位除法求 $1/w$；屏幕坐标由 $X/W$ 和 $Y/W$ 映射到 320×240，深度取 $1/w$ 线性插值。三角形按屏幕空间有向面积剔背面，正面三角形 setup 后逐像素做边函数和 Z-buffer 比较。深度值 0 最远、255 最近，帧缓冲和深度缓冲的每个 32/16 位字各放两个像素，扫描输出和清除都按这个格式处理。
+顶点变换和光栅都在 `sys_gpu.v` 内：4 个乘法器并行计算矩阵的四行，4 拍累加完一个顶点，输出裁剪空间坐标；近平面取 $W \ge 0.0625$，用 Sutherland-Hodgman 把三角形裁成最多四个顶点，两个在内时拆成两个三角形；随后 48 拍逐位除法求 $1/w$，屏幕坐标由 $X/W$ 和 $Y/W$ 映射到 320×240。三角形按屏幕空间有向面积剔背面，正面三角形 setup 后逐像素做边函数和 Z-buffer 比较。深度值 0 最远、255 最近，深度缓冲每个 16 位字放两个像素；帧缓冲每个像素一个 17 位地址，清除要写 76800 个像素，扫描输出和清除都按这个格式处理。
 
-兔子数据由 `tools/obj2scene.py` 生成：输入 `tools/bunny.ply` 是 8171 顶点、16301 面的 Stanford Bunny，模型最长边归一化到 1000 单位后用边长 56 的顶点聚类减面，得到 941 个顶点和 1893 个三角形。顶点文件每个 16 字节，前 4 字节为 `{y[15:0], x[15:0]}`，第二个字低 16 位是 z；三角形文件每个 16 字节，包含三个 16 位索引和一个归一化到 127 的 8 位面法线。M2 平面光照用这个面法线和软件每帧转入物体空间的光方向做点积，再乘 RGB565 基色。
+逐顶点光照在取顶点时计算：顶点法线长度约为 127，与软件每帧转入物体空间的光方向点积，加上环境光后得到 0 到 32 的亮度，三个顶点的亮度在 setup 时求屏幕平面梯度，逐像素线性插值。纹理采样用透视校正：顶点属性保存 $u/w$、$v/w$ 和 $1/w$，setup 用两个 56 位除法器并行求平面梯度，光栅时逐像素累加，两个 10 拍像素除法器并行算出纹理坐标；纹理图集是 256×256 RGB332，最近邻采样后与亮度相乘，再按深度和 `FOG` 参数与雾颜色混合。M3 的单像素光栅一帧 1190652 个 100MHz 周期，约 11.9ms，扫描和 GPU 渲染通过双缓冲并行，仍在 60fps 的 16.7ms 预算内。
+
+兔子数据由 `tools/obj2scene.py` 生成：输入 `tools/bunny.ply` 是 8171 顶点、16301 面的 Stanford Bunny，模型最长边归一化到 1000 单位后用边长 56 的顶点聚类减面；聚类后按有向边缺口去掉 41 个绕向冲突的折叠面，用已有顶点扇形封住边界环增加 30 个面，删掉 4 个正反重叠重复面；再分裂 34 个非流形顶点、补 30 个面并删掉 4 个重复面，得到边全部恰好两面、绕向一致的闭合流形网格，共 975 个顶点和 1904 个三角形。顶点文件每个 16 字节：`w0={y,x}`，`w1=z`，`w2={v,u}` 是 Q8.8 的圆柱投影纹理坐标，`w3={nz,ny,nx}` 是累加相邻面得到的平滑顶点法线；三角形文件每个 16 字节，包含三个 16 位索引和归一化到 127 的 8 位面法线，面法线在顶点法线为零时作为回退。纹理图集由 `tools/make_texture.py` 生成，是 16 像素一格的棕黄色双色棋盘格，图中包含细网格线，便于观察透视校正和纹理环绕。
 
 `gpu` 查看器开始时清空字符显存，退出时清屏并把终端恢复。`gpu demo` 保留 M1 行为，终端文字仍叠加在三角形画面上。
 
@@ -491,7 +501,7 @@ make RV32I=1 RISCV_PREFIX=riscv64-linux-gnu-
 
 ## 7. 仿真
 
-十四个 testbench 都在 `tests/` 目录下，可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量（下面的命令都在 `exp1_system` 目录下执行，RTL 和 `main.hex`、`bunny_vtx.hex` 等初始化文件按这个目录解析）：
+十六个 testbench 都在 `tests/` 目录下，可以先用 iverilog 预检，再在 Vivado 里跑行为仿真。涉及外设的 testbench 要把全部设计文件一起编译，可以先设一个变量（下面的命令都在 `exp1_system` 目录下执行，RTL 和 `main.hex`、`bunny_vtx.hex` 等初始化文件按这个目录解析）：
 
 ```bash
 RTL="sys_top.v rv32ip.v sys_bus.v sys_video.v sys_gpu.v sys_keyboard.v sys_serial.v sys_audio.v"
@@ -538,7 +548,16 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s gpu3d_tb -o /tmp/gpu3d.out sys_gpu.v tests/gpu3d_tb.v && vvp /tmp/gpu3d.out"
 
-# GPU M2 兔子整帧, 约 6ms GPU 仿真时间
+# GPU M3 近平面裁剪
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s gpu_clip_tb -o /tmp/gpuclip.out sys_gpu.v tests/gpu_clip_tb.v && vvp /tmp/gpuclip.out"
+
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work iverilog:12 \
+  bash -lc "iverilog -g2012 -Wall -s gpu_clip1_tb -o /tmp/gpuclip1.out sys_gpu.v tests/gpu_clip1_tb.v && vvp /tmp/gpu_clip1.out"
+
+# GPU M3 纹理兔子整帧, 约 11ms GPU 仿真时间
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work iverilog:12 \
   bash -lc "iverilog -g2012 -Wall -s gpu_bunny_tb -o /tmp/gpubunny.out sys_gpu.v tests/gpu_bunny_tb.v && vvp /tmp/gpubunny.out"
@@ -577,7 +596,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
 
 `gfx_tb` 只例化 `sys_video`，依次检查调色板写入与读回、帧缓冲字节写不覆盖相邻字节、`sw/sh` 一次写四个/两个像素、清屏引擎 19200 个周期后落 busy、图形模式位置位与复位；最后等 VGA 扫到第 0、1 行，逐像素比对颜色：2 倍放大后的两个色块、帧缓冲为 0 处为黑、字符 `A` 的字模像素为白。这一项要 1.2ms 仿真时间，是 640×480 时序决定的。
 
-`gpu3d_tb` 用一个 6 顶点、3 三角形的小模型检查 M2 硬件：矩阵透视变换后的屏幕位置、近处三角形先画完远处后画时 Z-buffer 仍保留近处、反向绕向三角形被背面剔除、环境光把颜色撑满以及深度缓冲被 CLEAR 清掉。`gpu_bunny_tb` 用和 `gpu` 查看器相同的初始视角和参数渲染整帧兔子，检查统计项为 776 个正面三角形、21991 个像素，并比对背景、身体和受光面的代表像素。
+`gpu3d_tb` 用一个 6 顶点、3 三角形的小模型检查 M2/M3 硬件：矩阵透视变换后的屏幕位置、近处三角形先画完远处后画时 Z-buffer 仍保留近处、反向绕向三角形被背面剔除、环境光把颜色撑满、深度缓冲被 CLEAR 清掉以及 PRESENT 在 VSYNC 翻页。`gpu_clip_tb` 和 `gpu_clip1_tb` 用只有几个顶点的小模型检查近平面裁剪：两顶点在近平面内、一个在外的三角形裁成四边形后拆成两个三角形，三顶点都在外的三角形完全跳过，以及单顶点在内的三角形。`gpu_bunny_tb` 用和 `gpu` 查看器相同的初始视角、矩阵、光照、深度、纹理和雾参数渲染整帧兔子，检查统计项为 761 个正面三角形、21764 个像素，并比对背景、身体、受光面和雾化部位的代表像素。M3 纹理、雾和双缓冲管线在旧网格上曾完成整帧 76800 个 RGB444 像素与 Python 定点参考的逐像素比对；网格修复后的数据重新通过统计、代表像素和极限俯仰角底面闭合检查。GPU 忙碌 1190652 周期，约 11.9ms。
 
 `audio_tb` 只例化 `sys_audio`。复位和关闭时检查 `AUD_PWM` 全高阻、`AUD_SD` 恒为 1；释放复位后数 2ms 内的采样使能，理论 96 个；写入 A4 的相位步长后等包络到满量程，用相位累加器最高位的翻转测 10 个周期，核对 440Hz；关闭门控后再等 6ms，包络必须回到 0；然后打开通道 1，检查两路包络都能到 255，再测 PWM 载波周期 2560ns、中点占空比 128/256。仿真时间约 45ms，比全系统短，调音频时优先跑这一项。
 
@@ -611,9 +630,9 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 - 指令存储器 16K×32 的读写在上升沿，映射为约 16 个 `RAMB36` 的 simple dual-port。如果它被拆成 `RAMD64E`，先检查写端口是不是被改到了下降沿；下降沿写端口 Vivado 不会推断成 Block RAM。
 - 数据存储器是 64KB、16K×32，保持上升沿读、下降沿读改写。Vivado 会把它实现成 LUTRAM，约 8K 个 `RAMD64E`。不要改回 128KB，128KB 会超过 7A100T 的 LUTRAM 容量。
 - 字符显存 4K×8、字模 4K×12、正弦表 256×8 和串口发送 FIFO 4K×8 也走 LUTRAM，分别约 512、768、32、512 个 `RAMD64E`。音频的两级包络增益是 8×8 乘法，Vivado 会用 DSP48 或少量 LUT 实现；100MHz 下组合路径约几纳秒，时序不收敛时再在采样使能后加一级寄存器。
-- 图形帧缓冲 76800 字节是 19200×32 的 simple dual-port Block RAM，约 19 个 `RAMB36E1`。GPU 帧缓冲是 38400×32，深度缓冲是 38400×16 带两字节使能，顶点 ROM 1024×128（约 4 个），三角形 ROM 2048×128（约 8 个）；M2 全设计实测 Block RAM Tile 132.5/135（98.15%），余量很紧，M3 加纹理前要先压缩格式或复用旧图形层存储。
-- 帧缓冲的写口按 `dmemop` 支持 `sb/sh/sw`，字节使能由访存宽度和 `waddr[1:0]` 共同决定，仍然必须写成"一个地址 + 一个数据 + 独立的 4 位逐字节使能"，即 `if (fb_we[0]) mem[a][7:0] <= d[7:0];` 这样的四条并列语句。曾经写成 `if/else` 选字节、并且清屏和 CPU 用两个不同写地址，Vivado 认不出字节写，把 32 位存储器拆成几个 8 位副本，最后落成分布式 RAM：`RAMD64E` 从 13068 涨到 39564，直接超过 19000 的上限，`RAMB36E1` 还停在 16。综合后先看这两项：M2 正常是 Block RAM Tile 132.5/135、`RAMD64E` 约 13000（LUT as Memory 12980/19000）；如果 `RAMD64E` 仍然是三万多，说明帧缓冲又退回 LUTRAM 了。
-- 合计 12980 个 LUT as Memory，7A100T 提供 19000 个，余量约 32%。如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
+- 图形帧缓冲 76800 字节拆成 4 个 8 位存储体 `gfb0` 到 `gfb3`，每个存储体再拆成 16384 和 2816 字两段，共 20 个 `RAMB36E1`。GPU 帧缓冲是 RGB444 双缓冲，高 9 位 `{R,G,B[3]}` 每页 19 段 4096 像素，每段 4096x9 正好 1 个 `RAMB36E1`，两页 38 个；其余 `B[2:0]` 用 3 个 1 位存储体，每个存储体低段 131072 字占 4 个、高段 32768 字占 1 个，共 15 个；GPU 帧缓冲合计 53 个。深度缓冲是奇偶两个 8 位存储体并拆成 32768 和 5632 字两段，共 20 个；指令存储器 16 个；GPU 顶点、三角形和纹理 ROM 也映射到 Block RAM。整设计最终为 131 个 `RAMB36E1` 和 1 个 `RAMB18E1`，合计 131.5/135。每个存储体单独一个写 always 块，读口对每个存储体无条件寄存，再在外部按页面、bank 或地址段选通，避免非 2 次幂深度取整和条件读写导致的分布式 RAM 推断。
+- 存储体推断有三个要注意的地方。第一，图形帧缓冲如果写成 32 位字加 4 位逐字节使能，Vivado 2022.1 判断地址宽度超过 12 位后会放弃 byte-wide write enable，把存储体展开成 32 个 `RAMB36E1`，必须按字节拆成独立存储体。第二，Vivado 会把非 2 次幂深度向上取整到 2 的幂，例如 19200 字会变成 32768 字，所以图形帧缓冲拆成 16384/2816，深度缓冲和 GPU 帧缓冲也要按 2 的幂或 4096 像素段拆开。第三，同一个 always 块里用 `if/else` 条件写和条件读会报 `Synth 8-6849` 并把存储体推断成分布式 RAM；宽度大于 8 位且深度超过 4096 字的存储体也会被拆成 8 位加若干 1 位，所以 RGB444 的 9 位高位按 4096 像素一段，每段独立成 `RAMB36E1`，最终综合报告里 `u_fb` 为 53 个 `RAMB36`，`u_zbuf` 为 20 个。
+- LUTRAM 仍主要来自 64KB 数据存储器、字符显存、字模和串口 FIFO，最终实测 12980 个 LUT as Memory，7A100T 提供 19000 个。如果 DRC 还报 `UTLZ-1`，先看综合报告里哪个存储器被拆成了 LUTRAM；不要靠 `drc.disableLUTOverUtilError` 绕过，LUTRAM 超了布局布线也会失败。
 
 ## 9. 与 `../PLAN.md` 的差异
 
@@ -653,7 +672,7 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 光标跑行或消失 | 光标寄存器写的是显存物理行，硬件必须减去 `top_row` 再和扫描行比较；滚屏后物理行会超出 0 到 29 |
 | 方向键、Tab 没反应 | 先看数码管上显示的按键字节：Tab 应为 `09`，方向键应为 `11` 到 `14`；如果是 `00`，说明扫描码没进 `ps2_ascii` 的扩展分支 |
 | 程序不跑 | 看 `main.dump` 的 `entry` 是否在 `0x0`，`entry` 有没有 `lui sp,0x110`；确认 `main.hex` 已加入工程 |
-| 综合或仿真报找不到 `main.hex` | `$readmemh` 用的是相对路径。行为仿真的工作目录在工程下的 `sim_1/behav/xsim`，找不到时把 `main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`bunny_vtx.hex`、`bunny_tri.hex` 复制到该目录，或把六个文件名参数改成绝对路径 |
+| 综合或仿真报找不到 `main.hex` | `$readmemh` 用的是相对路径。行为仿真的工作目录在工程下的 `sim_1/behav/xsim`，找不到时把 `main.hex`、`main_d.hex`、`vga_font.txt`、`sine256.hex`、`bunny_vtx.hex`、`bunny_tri.hex`、`tex_atlas.hex` 复制到该目录，或把七个文件名参数改成绝对路径 |
 | 综合报锁存器 | 检查译码 `case` 有没有 `default`、读数据选择有没有默认值 |
 | 串口无输出 | 端口选错；J6 的 FT2232 一般给出两个口，选 UART 那个；确认 115200 8N1、无流控、本地回显关闭；确认 bitstream 里有新串口逻辑 |
 | 串口输出乱码 | 波特率、校验位、停止位不对；本设计是 8N1，不要用 8O1；检查 USB 线和地线 |
@@ -679,4 +698,6 @@ grep -E '8-373|8-689|8-6859|8-151' vivado.log
 | 串口鼠标没反应 | 先跑 `serial_mouse.py --selftest`；确认包是 `1B 5B 4D btn dx dy`、串口是 115200 8N1、`mouse` 命令能看到事件；鼠标包不会进命令行，别把 payload 当成按键 |
 | 打砖块卡顿 | 确认软件是 `-O2` 且 `-march=rv32im`；帧缓冲填充用 `sw`，如果退回逐字节写会慢四倍；帧率由 VGA 场消隐驱动，先看 `gfx test` 是否正常；如果帧缓冲又退回逐字节写，画面会慢很多 |
 | 图形帧缓冲写不进去 | 检查 `gfx_wop` 是否接对；`sw` 需要 4 位字节使能全开，`sh` 按 `waddr[1]` 选高低半字 |
+| GPU 旋转时出现整块背景深蓝 | 单缓冲时渲染期间 VGA 也扫描同一帧缓冲会造成撕裂；当前用 RGB444 双缓冲，`PRESENT` 在 VSYNC 上升沿翻页并在翻页完成后才放行 `FENCE`，先确认 `vsync` 连线、`front_page` 和 `render_page` 相反以及 `PRESENT` 后 fence 会等到翻页完成 |
+| GPU 颜色比 RGB565 粗 | 帧缓冲按 VGA 输出保存 RGB444，写后台页时截取 `RGB565[15:12]`、`[10:7]`、`[4:1]`，扫描输出直接送这 12 位；改截取位置会导致色偏 |
 | 仿真过了板上不对 | 先只看数码管和 LED：心跳 LED 在闪说明时钟与定时器正常，再查显存、键盘和串口 |

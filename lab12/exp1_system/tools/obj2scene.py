@@ -10,8 +10,8 @@
 顶点 16 字节:
   w0 = {y[15:0], x[15:0]}
   w1 = {16'h0, z[15:0]}
-  w2 = {v[15:0], u[15:0]}           (M2 暂不使用)
-  w3 = {8'h0, nz[7:0], ny[7:0], nx[7:0]}  (M2 暂不使用)
+  w2 = {v[15:0], u[15:0]}           (Q8.8, 256 纹素对应 65536)
+  w3 = {8'h0, nz[7:0], ny[7:0], nx[7:0]}  (平滑顶点法线, 长度约 127)
 三角形 16 字节:
   w0 = {idx1[15:0], idx0[15:0]}
   w1 = {16'h0, idx2[15:0]}
@@ -19,7 +19,10 @@
   w3 = 32'h0
 
 减面用顶点聚类: 模型最长边缩放到 1000 个单位, 网格边长 56, 合并同一
-格子里的顶点, 去掉退化面和重复面. 941 个顶点, 1893 个三角形.
+格子里的顶点, 去掉退化面和重复面. 聚类后按有向边平衡做拓扑修复:
+去掉与邻面绕向冲突的折叠面, 用已有顶点扇形封住剩余边界环, 再去掉
+正反重叠的重复面, 分裂非流形顶点并二次补洞, 得到闭合流形网格.
+975 个顶点, 1904 个三角形.
 """
 import os
 import sys
@@ -74,6 +77,172 @@ def cluster(vs, faces, grid):
     return nv, nf
 
 
+def _cycles_of(faces):
+    """按有向边缺口分解出需要补齐的边界环."""
+    net = {}
+    for a, b, c in faces:
+        for u, v in ((a, b), (b, c), (c, a)):
+            if u == v:
+                continue
+            if u < v:
+                net[(u, v)] = net.get((u, v), 0) + 1
+            else:
+                net[(v, u)] = net.get((v, u), 0) - 1
+    arcs = []
+    for (u, v), d in net.items():
+        if d > 0:
+            arcs.extend([(v, u)] * d)
+        elif d < 0:
+            arcs.extend([(u, v)] * (-d))
+    if not arcs:
+        return []
+    rem = [True] * len(arcs)
+    cycles = []
+    while any(rem):
+        nxt = {}
+        for i, (u, v) in enumerate(arcs):
+            if rem[i]:
+                nxt.setdefault(u, []).append(i)
+        if not nxt:
+            break
+        start = next(i for i, r in enumerate(rem) if r)
+        cur = arcs[start][0]
+        used_e = []
+        idx_of = {}
+        vc = [cur]
+        while cur not in idx_of:
+            idx_of[cur] = len(vc) - 1
+            cand = [j for j in nxt.get(cur, []) if j not in used_e]
+            if not cand:
+                break
+            e = cand[0]
+            used_e.append(e)
+            cur = arcs[e][1]
+            if cur in idx_of:
+                break
+            vc.append(cur)
+        if cur not in idx_of:
+            break
+        k = idx_of[cur]
+        for e in used_e[k:]:
+            rem[e] = False
+        cycles.append(vc[k:])
+    return cycles
+
+
+def repair_mesh(nf, vi):
+    """清理聚类产生的折叠面、边界环和非流形边, 使网格闭合且边流形."""
+    faces = [tuple(map(int, t)) for t in nf]
+
+    # 第一步: 删掉被邻面绕向孤立的折叠面, 再扇形补洞.
+    removed = 0
+    while True:
+        cycles = _cycles_of(faces)
+        tri_map = {}
+        for i, t in enumerate(faces):
+            tri_map.setdefault(tuple(sorted(t)), []).append(i)
+        drop = set()
+        for cyc in cycles:
+            if len(cyc) == 3:
+                for idx in tri_map.get(tuple(sorted(cyc)), []):
+                    drop.add(idx)
+        if not drop:
+            break
+        faces = [t for i, t in enumerate(faces) if i not in drop]
+        removed += len(drop)
+
+    added = []
+    for cyc in _cycles_of(faces):
+        v0 = cyc[0]
+        for i in range(1, len(cyc) - 1):
+            t = (v0, cyc[i], cyc[i + 1])
+            if len(set(t)) == 3:
+                added.append(t)
+    faces.extend(added)
+
+    groups = {}
+    for t in faces:
+        groups.setdefault(tuple(sorted(t)), []).append(t)
+    n_before = len(faces)
+    faces = [t for t in faces if len(groups[tuple(sorted(t))]) == 1]
+    dropped_dup = n_before - len(faces)
+
+    # 第二步: 围绕每个顶点按 2 度边的面扇分裂非流形顶点.
+    ef = {}
+    for fi, (a, b, c) in enumerate(faces):
+        for u, v in ((a, b), (b, c), (c, a)):
+            ef.setdefault(tuple(sorted((u, v))), []).append(fi)
+    vfaces = {}
+    for fi, t in enumerate(faces):
+        for v in t:
+            vfaces.setdefault(v, []).append(fi)
+    new_id = {}
+    new_vi = [tuple(row) for row in vi]
+    next_id = len(new_vi)
+    split_verts = 0
+    for v in sorted(vfaces):
+        fis = vfaces[v]
+        adj = {fi: set() for fi in fis}
+        for fi in fis:
+            a, b, c = faces[fi]
+            for x, y in ((a, b), (b, c), (c, a)):
+                if x == v or y == v:
+                    e = tuple(sorted((x, y)))
+                    if len(ef[e]) <= 2:
+                        for fj in ef[e]:
+                            if fj != fi:
+                                adj[fi].add(fj)
+                                adj[fj].add(fi)
+        seen = set()
+        comps = []
+        for fi in fis:
+            if fi in seen:
+                continue
+            comp = []
+            st = [fi]
+            seen.add(fi)
+            while st:
+                x = st.pop()
+                comp.append(x)
+                for y in adj[x]:
+                    if y not in seen:
+                        seen.add(y)
+                        st.append(y)
+            comps.append(comp)
+        comps.sort(key=min)
+        for ci, comp in enumerate(comps):
+            if ci == 0:
+                vid = v
+            else:
+                vid = next_id
+                next_id += 1
+                split_verts += 1
+                new_vi.append(tuple(vi[v]))
+            for fi in comp:
+                new_id[(fi, v)] = vid
+    faces = [tuple(new_id[(fi, v)] for v in t) for fi, t in enumerate(faces)]
+
+    # 第三步: 顶点分裂后沿新边界再补一次洞, 最后删掉正反重叠面.
+    added2 = []
+    for cyc in _cycles_of(faces):
+        v0 = cyc[0]
+        for i in range(1, len(cyc) - 1):
+            t = (v0, cyc[i], cyc[i + 1])
+            if len(set(t)) == 3:
+                added2.append(t)
+    faces.extend(added2)
+    groups = {}
+    for t in faces:
+        groups.setdefault(tuple(sorted(t)), []).append(t)
+    n_before = len(faces)
+    faces = [t for t in faces if len(groups[tuple(sorted(t))]) == 1]
+    dropped_dup2 = n_before - len(faces)
+
+    print("mesh repair: removed %d folded, added %d+%d cap, dropped %d+%d duplicate, split %d vert" %
+          (removed, len(added), len(added2), dropped_dup, dropped_dup2, split_verts))
+    return np.array(faces, dtype=np.int64), np.array(new_vi, dtype=np.int64)
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.dirname(here)
@@ -98,6 +267,11 @@ def main():
     if len(vi) > VTX_CAP or len(nf) > TRI_CAP:
         raise SystemExit("model too large: %d vertices, %d triangles" % (len(vi), len(nf)))
 
+    nf, vi = repair_mesh(nf, vi)
+    if len(vi) > VTX_CAP or len(nf) > TRI_CAP:
+        raise SystemExit("repaired model too large: %d vertices, %d triangles" %
+                         (len(vi), len(nf)))
+
     tri = vi[nf]
     e1 = (tri[:, 1] - tri[:, 0]).astype(np.float64)
     e2 = (tri[:, 2] - tri[:, 0]).astype(np.float64)
@@ -107,12 +281,36 @@ def main():
     nrm = np.round(n / ln[:, None] * 127.0).astype(np.int64)
     nrm = np.clip(nrm, -127, 127)
 
+    # 平滑顶点法线: 按面积加权累加相邻面法线
+    vn = np.zeros((len(vi), 3), dtype=np.float64)
+    fc = n / 2.0
+    for fi, (a, b, c) in enumerate(nf):
+        vn[a] += fc[fi]
+        vn[b] += fc[fi]
+        vn[c] += fc[fi]
+    vl = np.linalg.norm(vn, axis=1)
+    vl[vl == 0] = 1.0
+    vn = vn / vl[:, None]
+    vn8 = np.clip(np.round(vn * 127.0).astype(np.int64), -127, 127)
+
+    # 圆柱 UV: 绕 y 轴一圈映射 u, 高度映射 v
+    cx = (vi[:, 0].min() + vi[:, 0].max()) / 2.0
+    cz = (vi[:, 2].min() + vi[:, 2].max()) / 2.0
+    ymin = float(vi[:, 1].min())
+    ymax = float(vi[:, 1].max())
+    ang = np.arctan2(vi[:, 2] - cz, vi[:, 0] - cx)
+    uf = (ang / (2.0 * np.pi) + 0.5) * 65536.0
+    vf = (vi[:, 1] - ymin) / max(1.0, (ymax - ymin)) * 65536.0
+    u16 = np.clip(np.round(uf), 0, 65535).astype(np.int64)
+    v16 = np.clip(np.round(vf), 0, 65535).astype(np.int64)
+
     vtx_lines = []
-    for x, y, z in vi:
+    for i, (x, y, z) in enumerate(vi):
         w0 = (int(y) & 0xFFFF) << 16 | (int(x) & 0xFFFF)
         w1 = int(z) & 0xFFFF
-        w2 = 0
-        w3 = 0
+        nx_, ny_, nz_ = [int(t) & 0xFF for t in vn8[i]]
+        w2 = (int(v16[i]) & 0xFFFF) << 16 | (int(u16[i]) & 0xFFFF)
+        w3 = (nz_ << 16) | (ny_ << 8) | nx_
         val = (w3 << 96) | (w2 << 64) | (w1 << 32) | w0
         vtx_lines.append("%032x" % val)
     vtx_lines += ["00000000000000000000000000000000"] * (VTX_CAP - len(vtx_lines))

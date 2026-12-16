@@ -10,7 +10,7 @@
 //   sys_bus.v      数据存储器、总线译码、字符显存写口、键盘 FIFO、外设寄存器、
 //                  鼠标寄存器与中断控制器
 //   sys_video.v    VGA 时序、字符显存与字模、图形帧缓冲与调色板
-//   sys_gpu.v      GPU 命令 FIFO、顶点变换、Z-buffer、兔子模型、RGB565 帧缓冲与扫描输出
+//   sys_gpu.v      GPU 命令 FIFO、顶点变换、Z-buffer、兔子模型、RGB444 双缓冲与扫描输出
 //   sys_keyboard.v PS/2 帧接收与扫描码转 ASCII
 //   sys_serial.v   串口收发、字节转键盘码、串口鼠标包解析、硬件加载器
 //   sys_audio.v    双通道正弦波、包络与 8 位 PWM 音频
@@ -87,20 +87,22 @@ module sys_top #(
     parameter integer AUD_DEFAULT_VOL = 32, // 音频复位默认音量 0-255
     // $readmemh 的初始化文件. 默认用相对路径, iverilog 在 exp1_system 目录下运行.
     // Vivado 在工程目录下综合时找不到相对路径, 可以在综合设置的
-    // Generics/Parameters 里把这六个参数改成绝对路径, 例如
+    // Generics/Parameters 里把这七个参数改成绝对路径, 例如
     //   MAIN_HEX_FILE   = "D:/Code/vivado/lab12/main.hex"
     //   MAIN_D_HEX_FILE = "D:/Code/vivado/lab12/main_d.hex"
     //   FONT_FILE       = "D:/Code/vivado/lab12/vga_font.txt"
     //   SINE_FILE       = "D:/Code/vivado/lab12/sine256.hex"
     //   VTX_FILE        = "D:/Code/vivado/lab12/bunny_vtx.hex"
     //   TRI_FILE        = "D:/Code/vivado/lab12/bunny_tri.hex"
+    //   TEX_FILE        = "D:/Code/vivado/lab12/tex_atlas.hex"
     // Verilog 字符串里用正斜杠, 不要用反斜杠.
     parameter [8*255:0] MAIN_HEX_FILE   = "main.hex",
     parameter [8*255:0] MAIN_D_HEX_FILE = "main_d.hex",
     parameter [8*255:0] FONT_FILE       = "vga_font.txt",
     parameter [8*255:0] SINE_FILE       = "sine256.hex",
     parameter [8*255:0] VTX_FILE        = "bunny_vtx.hex",
-    parameter [8*255:0] TRI_FILE        = "bunny_tri.hex"
+    parameter [8*255:0] TRI_FILE        = "bunny_tri.hex",
+    parameter [8*255:0] TEX_FILE        = "tex_atlas.hex"
 ) (
     input  wire        CLK100MHZ,
     input  wire        CPU_RESETN,
@@ -493,7 +495,8 @@ module sys_top #(
 
     sys_gpu #(
         .VTX_FILE      (VTX_FILE),
-        .TRI_FILE      (TRI_FILE)
+        .TRI_FILE      (TRI_FILE),
+        .TEX_FILE      (TEX_FILE)
     ) u_gpu (
         .clk100        (CLK100MHZ),
         .reset100      (reset_raw),

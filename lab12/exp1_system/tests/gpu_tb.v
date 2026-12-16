@@ -1,13 +1,13 @@
 `timescale 1ns / 1ps
 
-// gpu_tb.v : 3D 图形子系统 M1 自检
+// gpu_tb.v : 3D 图形子系统自检
 //
 // 覆盖:
 //   1. GPU_CTRL 打开显示, 状态寄存器读回
-//   2. CLEAR 命令把 320x240 帧缓冲清成 RGB565 颜色
+//   2. CLEAR 命令把 320x240 RGB444 双缓冲后台页清成背景色
 //   3. TRI 实心三角形, 内部像素被写入, 外部保持背景色
-//   4. PRESENT 后统计计数器有值, fence 帧号能读回
-//   5. 扫描输出把 RGB565 转成 RGB444, 相对像素坐标延迟三拍
+//   4. PRESENT 在 VSYNC 翻页后返回 fence, 统计计数器有值
+//   5. 扫描输出从前台页读出 RGB444, 相对像素坐标延迟三拍
 //
 // 100MHz 域与 25MHz 的 CPU/像素域各用独立时钟, 命令通过异步 FIFO 过域.
 // 帧缓冲直接用层次化路径读, 避免为了可测性加调试端口.
@@ -27,6 +27,16 @@ module gpu_tb;
     reg  [9:0]  h_addr = 10'd0;
     reg  [9:0]  v_addr = 10'd0;
     reg         vsync  = 1'b0;
+    reg  [3:0]  vs_div = 4'd0;
+    always @(posedge pclk) begin
+        if (pclk_rst) begin
+            vs_div <= 4'd0;
+            vsync  <= 1'b0;
+        end else begin
+            vs_div <= vs_div + 1'b1;
+            vsync  <= (vs_div[2:0] == 3'd0);
+        end
+    end
 
     reg         cmd_wr = 1'b0;
     reg  [31:0] cmd_data = 32'd0;
@@ -143,45 +153,96 @@ module gpu_tb;
         end
     endtask
 
-    function [31:0] fb_word;
-        input integer a;
+    function [11:0] fb_pix_pg;
+        input integer pg;
+        input integer x;
+        input integer y;
+        integer a, off, c, idx;
+        reg [8:0] d;
+        reg b2, b1, b0;
         begin
-            fb_word = u_dut.u_fb.mem[a];
+            a = y * 320 + x;
+            c = a / 4096;
+            off = a % 4096;
+            if (pg == 0) begin
+                case (c)
+                    0: d = u_dut.u_fb.g_chunk[0].u_mem.mem[off];
+                    1: d = u_dut.u_fb.g_chunk[1].u_mem.mem[off];
+                    2: d = u_dut.u_fb.g_chunk[2].u_mem.mem[off];
+                    3: d = u_dut.u_fb.g_chunk[3].u_mem.mem[off];
+                    4: d = u_dut.u_fb.g_chunk[4].u_mem.mem[off];
+                    5: d = u_dut.u_fb.g_chunk[5].u_mem.mem[off];
+                    6: d = u_dut.u_fb.g_chunk[6].u_mem.mem[off];
+                    7: d = u_dut.u_fb.g_chunk[7].u_mem.mem[off];
+                    8: d = u_dut.u_fb.g_chunk[8].u_mem.mem[off];
+                    9: d = u_dut.u_fb.g_chunk[9].u_mem.mem[off];
+                    10: d = u_dut.u_fb.g_chunk[10].u_mem.mem[off];
+                    11: d = u_dut.u_fb.g_chunk[11].u_mem.mem[off];
+                    12: d = u_dut.u_fb.g_chunk[12].u_mem.mem[off];
+                    13: d = u_dut.u_fb.g_chunk[13].u_mem.mem[off];
+                    14: d = u_dut.u_fb.g_chunk[14].u_mem.mem[off];
+                    15: d = u_dut.u_fb.g_chunk[15].u_mem.mem[off];
+                    16: d = u_dut.u_fb.g_chunk[16].u_mem.mem[off];
+                    17: d = u_dut.u_fb.g_chunk[17].u_mem.mem[off];
+                    18: d = u_dut.u_fb.g_chunk[18].u_mem.mem[off];
+                    default: d = 9'd0;
+                endcase
+            end else begin
+                case (c)
+                    0: d = u_dut.u_fb.g_chunk[19].u_mem.mem[off];
+                    1: d = u_dut.u_fb.g_chunk[20].u_mem.mem[off];
+                    2: d = u_dut.u_fb.g_chunk[21].u_mem.mem[off];
+                    3: d = u_dut.u_fb.g_chunk[22].u_mem.mem[off];
+                    4: d = u_dut.u_fb.g_chunk[23].u_mem.mem[off];
+                    5: d = u_dut.u_fb.g_chunk[24].u_mem.mem[off];
+                    6: d = u_dut.u_fb.g_chunk[25].u_mem.mem[off];
+                    7: d = u_dut.u_fb.g_chunk[26].u_mem.mem[off];
+                    8: d = u_dut.u_fb.g_chunk[27].u_mem.mem[off];
+                    9: d = u_dut.u_fb.g_chunk[28].u_mem.mem[off];
+                    10: d = u_dut.u_fb.g_chunk[29].u_mem.mem[off];
+                    11: d = u_dut.u_fb.g_chunk[30].u_mem.mem[off];
+                    12: d = u_dut.u_fb.g_chunk[31].u_mem.mem[off];
+                    13: d = u_dut.u_fb.g_chunk[32].u_mem.mem[off];
+                    14: d = u_dut.u_fb.g_chunk[33].u_mem.mem[off];
+                    15: d = u_dut.u_fb.g_chunk[34].u_mem.mem[off];
+                    16: d = u_dut.u_fb.g_chunk[35].u_mem.mem[off];
+                    17: d = u_dut.u_fb.g_chunk[36].u_mem.mem[off];
+                    18: d = u_dut.u_fb.g_chunk[37].u_mem.mem[off];
+                    default: d = 9'd0;
+                endcase
+            end
+            if (a < 65536) begin
+                idx = pg * 65536 + a;
+                b2 = u_dut.u_fb.mem_bb2_lo[idx];
+                b1 = u_dut.u_fb.mem_bb1_lo[idx];
+                b0 = u_dut.u_fb.mem_bb0_lo[idx];
+            end else begin
+                idx = pg * 16384 + (a - 65536);
+                b2 = u_dut.u_fb.mem_bb2_hi[idx];
+                b1 = u_dut.u_fb.mem_bb1_hi[idx];
+                b0 = u_dut.u_fb.mem_bb0_hi[idx];
+            end
+            fb_pix_pg = {d, b2, b1, b0};
         end
     endfunction
 
-    task check_word;
-        input integer a;
-        input [31:0] want;
-        input [8*32-1:0] name;
-        begin
-            if (fb_word(a) !== want) begin
-                errors = errors + 1;
-                $display("MISMATCH %0s: fb[%0d]=%08h want %08h",
-                         name, a, fb_word(a), want);
-            end
-        end
-    endtask
-
-    function [15:0] fb_pix;
+    function [11:0] fb_pix;
         input integer x;
         input integer y;
-        reg [31:0] w;
         begin
-            w = fb_word(y * 160 + x / 2);
-            fb_pix = x[0] ? w[31:16] : w[15:0];
+            fb_pix = fb_pix_pg(u_dut.render_page, x, y);
         end
     endfunction
 
     task check_pix;
         input integer x;
         input integer y;
-        input [15:0] want;
+        input [11:0] want;
         input [8*32-1:0] name;
         begin
             if (fb_pix(x, y) !== want) begin
                 errors = errors + 1;
-                $display("MISMATCH %0s: pix(%0d,%0d)=%04h want %04h",
+                $display("MISMATCH %0s: pix(%0d,%0d)=%03h want %03h",
                          name, x, y, fb_pix(x, y), want);
             end
         end
@@ -191,10 +252,11 @@ module gpu_tb;
     // 主流程
     // ------------------------------------------------------------------
 
-    localparam [15:0] RED   = 16'hF800;
-    localparam [15:0] GREEN = 16'h07E0;
-    localparam [15:0] BLUE  = 16'h001F;
-    localparam [15:0] WHITE = 16'hFFFF;
+    localparam [15:0] RED_C   = 16'hF800;
+    localparam [15:0] GREEN_C = 16'h07E0;
+    localparam [11:0] RED   = 12'hF00;
+    localparam [11:0] GREEN = 12'h0F0;
+    localparam [11:0] WHITE = 12'hFFF;
 
     integer guard;
 
@@ -219,13 +281,13 @@ module gpu_tb;
 
         // ---------------- 2. 清屏 ----------------
         gpu_cmd(8'h01, 24'd0);
-        bus_write(32'h00E0_0000, {16'd0, RED});
+        bus_write(32'h00E0_0000, {16'd0, RED_C});
         bus_write(32'h00E0_0008, 32'd1);
         wait_fence(32'd1);
-        check_word(0,          {RED, RED}, "clear fb[0]");
-        check_word(159,        {RED, RED}, "clear fb[159]");
-        check_word(160,        {RED, RED}, "clear fb[160]");
-        check_word(38399,      {RED, RED}, "clear fb[38399]");
+        check_pix(0,   0,   RED, "clear corner 00");
+        check_pix(319, 0,   RED, "clear corner 10");
+        check_pix(0,   239, RED, "clear corner 01");
+        check_pix(319, 239, RED, "clear corner 11");
 
         // ---------------- 3. 实心三角形 ----------------
         // (10,10) (100,10) (10,100), 绿色
@@ -233,7 +295,7 @@ module gpu_tb;
         bus_write(32'h00E0_0000, {16'd10, 16'd10});      // y0,x0
         bus_write(32'h00E0_0000, {16'd10, 16'd100});     // y1,x1
         bus_write(32'h00E0_0000, {16'd100, 16'd10});     // y2,x2
-        bus_write(32'h00E0_0000, {16'd0, GREEN});
+        bus_write(32'h00E0_0000, {16'd0, GREEN_C});
         bus_write(32'h00E0_0008, 32'd2);
         wait_fence(32'd2);
 
@@ -279,7 +341,7 @@ module gpu_tb;
         h_addr = 10'd40;
         v_addr = 10'd40;
         repeat (5) @(posedge pclk);
-        // RGB565 07E0 -> RGB444 0F0
+        // 帧缓冲 RGB444 0F0
         if (pix_rgb !== 12'h0F0) begin
             errors = errors + 1;
             $display("MISMATCH scanout (20,20): rgb=%03h want 0F0", pix_rgb);
@@ -295,12 +357,8 @@ module gpu_tb;
         end
 
         // ---------------- 6. 场同步计数 ----------------
-        for (guard = 0; guard < 4; guard = guard + 1) begin
-            vsync = 1'b1;
-            repeat (4) @(posedge pclk);
-            vsync = 1'b0;
-            repeat (4) @(posedge pclk);
-        end
+        repeat (64) @(posedge pclk);
+        repeat (8) @(posedge cclk);
         if (vsync_val < 32'd2) begin
             errors = errors + 1;
             $display("MISMATCH vsync count=%0d", vsync_val);

@@ -439,7 +439,16 @@ module sys_gfx (
     // 帧缓冲
     // ------------------------------------------------------------------
 
-    (* ram_style = "block", ram_decomp = "power" *) reg [31:0] gfb [0:FB_WORDS-1];
+    // 拆成 4 个 8 位存储体, 各存储体再按 16384 字拆成两个存储体,
+    // 避免 19200 字的深度被 Vivado 向上取整到 32768 字占双倍 Block RAM
+    (* ram_style = "block" *) reg [7:0] gfb0a [0:16383];
+    (* ram_style = "block" *) reg [7:0] gfb0b [0:2815];
+    (* ram_style = "block" *) reg [7:0] gfb1a [0:16383];
+    (* ram_style = "block" *) reg [7:0] gfb1b [0:2815];
+    (* ram_style = "block" *) reg [7:0] gfb2a [0:16383];
+    (* ram_style = "block" *) reg [7:0] gfb2b [0:2815];
+    (* ram_style = "block" *) reg [7:0] gfb3a [0:16383];
+    (* ram_style = "block" *) reg [7:0] gfb3b [0:2815];
 
     wire [14:0] widx  = waddr[16:2];
     wire [1:0]  wlane = waddr[1:0];
@@ -469,34 +478,59 @@ module sys_gfx (
     wire [3:0]  fb_we    = clr_busy ? 4'b1111
                                     : (wr_pix ? fb_lane_we : 4'b0000);
 
-    always @(posedge clk) begin
-        if (fb_we[0])
-            gfb[fb_waddr][7:0]   <= fb_wdata[7:0];
-        if (fb_we[1])
-            gfb[fb_waddr][15:8]  <= fb_wdata[15:8];
-        if (fb_we[2])
-            gfb[fb_waddr][23:16] <= fb_wdata[23:16];
-        if (fb_we[3])
-            gfb[fb_waddr][31:24] <= fb_wdata[31:24];
-    end
+    // 每个存储体单独一个写进程, 避免条件写把多个存储体混在同一个进程里.
+    always @(posedge clk)
+        if (fb_we[0] && !fb_waddr[14]) gfb0a[fb_waddr[13:0]] <= fb_wdata[7:0];
+    always @(posedge clk)
+        if (fb_we[0] && fb_waddr[14])  gfb0b[fb_waddr[13:0]] <= fb_wdata[7:0];
+    always @(posedge clk)
+        if (fb_we[1] && !fb_waddr[14]) gfb1a[fb_waddr[13:0]] <= fb_wdata[15:8];
+    always @(posedge clk)
+        if (fb_we[1] && fb_waddr[14])  gfb1b[fb_waddr[13:0]] <= fb_wdata[15:8];
+    always @(posedge clk)
+        if (fb_we[2] && !fb_waddr[14]) gfb2a[fb_waddr[13:0]] <= fb_wdata[23:16];
+    always @(posedge clk)
+        if (fb_we[2] && fb_waddr[14])  gfb2b[fb_waddr[13:0]] <= fb_wdata[23:16];
+    always @(posedge clk)
+        if (fb_we[3] && !fb_waddr[14]) gfb3a[fb_waddr[13:0]] <= fb_wdata[31:24];
+    always @(posedge clk)
+        if (fb_we[3] && fb_waddr[14])  gfb3b[fb_waddr[13:0]] <= fb_wdata[31:24];
 
     // VGA 读口: 320x240 像素 2 倍放大到 640x480
     wire [8:0]  gx   = h_addr[9:1];      // 0~319
     wire [7:0]  gy   = v_addr[8:1];      // 0~239
     wire [16:0] byte_addr = ({9'd0, gy} << 8) + ({9'd0, gy} << 6) + {8'd0, gx};
 
-    reg [31:0] fb_word;
-    reg [1:0]  fb_lane;
+    reg [7:0] gfb_rd0a, gfb_rd0b, gfb_rd1a, gfb_rd1b;
+    reg [7:0] gfb_rd2a, gfb_rd2b, gfb_rd3a, gfb_rd3b;
+    reg       gfb_bank;
+    reg [1:0] fb_lane;
+
+    // 读口无条件寄存每个存储体, 再按 bank 组合选通, 避免条件读破坏 BRAM 推断
+    always @(posedge pclk) begin
+        gfb_rd0a <= gfb0a[byte_addr[15:2]];
+        gfb_rd0b <= gfb0b[byte_addr[15:2]];
+        gfb_rd1a <= gfb1a[byte_addr[15:2]];
+        gfb_rd1b <= gfb1b[byte_addr[15:2]];
+        gfb_rd2a <= gfb2a[byte_addr[15:2]];
+        gfb_rd2b <= gfb2b[byte_addr[15:2]];
+        gfb_rd3a <= gfb3a[byte_addr[15:2]];
+        gfb_rd3b <= gfb3b[byte_addr[15:2]];
+    end
 
     always @(posedge pclk) begin
         if (pclk_reset) begin
-            fb_word <= 32'd0;
-            fb_lane <= 2'd0;
+            gfb_bank <= 1'b0;
+            fb_lane  <= 2'd0;
         end else begin
-            fb_word <= gfb[byte_addr[16:2]];
-            fb_lane <= byte_addr[1:0];
+            gfb_bank <= byte_addr[16];
+            fb_lane  <= byte_addr[1:0];
         end
     end
+
+    wire [31:0] fb_word = gfb_bank ?
+        {gfb_rd3b, gfb_rd2b, gfb_rd1b, gfb_rd0b} :
+        {gfb_rd3a, gfb_rd2a, gfb_rd1a, gfb_rd0a};
 
     // 取出的字节再查调色板, 寄存器输出, 相对 h_addr/v_addr 共延迟两拍
     reg [7:0] fb_pix;

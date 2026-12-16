@@ -3,8 +3,32 @@
 This is a **hardware/FPGA lab course** (数字逻辑与计算机组成), not a software repo. You write Verilog, verify it in Xilinx Vivado, and flash it onto a physical board. "Verification" here means Vivado simulation + on-board hardware test; there is no build server. A `iverilog` Docker image is available for quick pre-checks (see below), but it is **not** a substitute for Vivado.
 
 ## Toolchain (exact versions matter)
-- **Vivado 2022.1** only, on another machine.
+- **Vivado 2022.1** only.
 - Board: **Digilent Nexys A7-100T** (was Nexys 4 DDR). FPGA = Xilinx Artix-7 `XC7A100T-1CSG324C`(`xc7a100tcsg324-1` in Vivado).
+
+### Current environment (WSL + Windows Vivado)
+当前会话运行在 WSL 中，Vivado 2022.1 安装在 Windows 侧：
+
+- Vivado 安装目录：`D:\Programs\Xilinx\Vivado\2022.1`
+- 批处理入口：`D:\Programs\Xilinx\Vivado\2022.1\bin\vivado.bat`
+- 该安装只有 win64，没有 lnx64，必须通过 `cmd.exe /c` 调用
+- Windows 的 `D:\Code\dlcoT` 对应 WSL 的 `/mnt/d/Code/dlcoT`
+- Windows 的 `D:\Code\vivado\lab12` 对应 WSL 的 `/mnt/d/Code/vivado/lab12`
+
+调用示例：
+
+```bash
+cd /mnt/d/Code/vivado/lab12
+cmd.exe /c 'D:/Programs/Xilinx/Vivado/2022.1/bin/vivado.bat -version'
+cmd.exe /c 'D:/Programs/Xilinx/Vivado/2022.1/bin/vivado.bat -mode batch -nojournal -nolog -source D:/Code/dlcoT/lab12/exp1_system/tools/board_build.tcl -tclargs D:/Code/dlcoT/lab12/exp1_system D:/Code/vivado/lab12_batch'
+```
+
+注意事项：
+
+- 调用前先 `cd` 到 `/mnt/d/...` 下的目录，避免 `cmd.exe` 因 UNC 路径落到 `C:\Windows`
+- Tcl 和 `-tclargs` 里使用 Windows 路径，路径分隔符可用正斜杠
+- Vivado 运行在 Windows 侧，读写 `D:` 本地盘不受 WSL 9p 性能限制
+- 工程 `lab12.xpr` 可能正被 Windows 侧 Vivado GUI 打开，批处理构建优先用独立输出目录，避免工程锁
 
 ### Self-check with iverilog (Docker)
 A local Docker image `iverilog:12` is available. Use it for **fast syntax + behavioral pre-checks** before handing code to the user. Compile the design together with a testbench and run it:
@@ -113,14 +137,18 @@ See `lab00/实验问题指导.md` for detailed gotchas per lab (latch debugging,
 ## Exceptions for lab12
 
 lab12 难度较大，放宽条件如下：
-- 允许拆分多个上板文件实现
+- 允许拆分多个上板文件实现；上板构建文件清单必须在 README 或报告里写全
+- 生成数据文件的上板实验允许把生成脚本和输出数据一起提交，例如纹理、字模、程序镜像
+- 上板工程使用 `D:\Code\vivado\lab12\lab12.xpr`，构建产物放在 `D:\Code\vivado\lab12`；仓库源码修改后同步到该工程，用户手动更新 Vivado 文件并烧板
 
 另外有如下约束或要求：
-- 串口调试开发板所使用的机器为Windows，有python环境，串口位于COM6
-- 如果需要用户使用Vivado进行综合，提供时序、利用率等信息，停下并报告用户
-- 每当需要进行重大决策（例如因为板上资源客观有限，无法实践某项计划；又例如某项计划可以更进一步地推进），停下并报告用户，给出决策方案、决策理由
-- 每当完成阶段性成果，停下并提示用户进行上板检查，指出有哪些上板需要的文件有更新，用户会手动更新Vivado的上板文件
-- 自检调试tb文件放入lab12/exp1_system/tests子文件夹
+- 串口调试使用 Windows 侧环境，串口位于 COM6，Windows 侧有 Python 环境
+- 自检调试 testbench 放入 `lab12/exp1_system/tests` 子目录
+- 需要用户执行 Vivado 综合或实现时，先说明需要哪些时序、利用率结果，然后停下等待用户反馈
+- 资源或时序接近上限时，先报告实测数据和可能方案，不自行删减功能
+- 每当需要进行重大决策，例如板上资源客观有限导致某项计划不可行，或某项计划可以更进一步推进，停下并报告用户，给出决策方案和理由
+- 每当完成阶段性成果，停下并提示用户进行上板检查，列出有更新的上板文件；用户会手动更新 Vivado 上板文件
+- AGENTS.md 的 Lab12 环境与例外条款在 M3 完成后随 M3 一起提交
 
 ## Other Requirements
 

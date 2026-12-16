@@ -83,14 +83,31 @@ module sys_game_tb;
         end
     endfunction
 
-    // 读图形帧缓冲的一个像素. gfb 是 32 位字, 每个字 4 个像素.
+    // 读图形帧缓冲的一个像素. 帧缓冲拆成 4 个 8 位存储体.
     function [7:0] fb_pix;
         input integer x;
         input integer y;
         integer idx;
+        integer w;
         begin
             idx = y * 320 + x;
-            fb_pix = u_dut.u_video.u_gfx.gfb[idx >> 2] >> ((idx & 3) * 8);
+            w = idx >> 2;
+            if (w >= 16384) begin
+                w = w - 16384;
+                case (idx & 3)
+                    0:       fb_pix = u_dut.u_video.u_gfx.gfb0b[w];
+                    1:       fb_pix = u_dut.u_video.u_gfx.gfb1b[w];
+                    2:       fb_pix = u_dut.u_video.u_gfx.gfb2b[w];
+                    default: fb_pix = u_dut.u_video.u_gfx.gfb3b[w];
+                endcase
+            end else begin
+                case (idx & 3)
+                    0:       fb_pix = u_dut.u_video.u_gfx.gfb0a[w];
+                    1:       fb_pix = u_dut.u_video.u_gfx.gfb1a[w];
+                    2:       fb_pix = u_dut.u_video.u_gfx.gfb2a[w];
+                    default: fb_pix = u_dut.u_video.u_gfx.gfb3a[w];
+                endcase
+            end
         end
     endfunction
 

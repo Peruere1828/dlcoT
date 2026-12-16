@@ -10,7 +10,7 @@
 #          -tclargs D:\Code\dlcoT\lab12\exp1_system D:\Code\vivado\lab12_batch
 #
 # 源码目录里要有 8 个 RTL、sys_top.xdc 和 main.hex / main_d.hex /
-# vga_font.txt / sine256.hex / bunny_vtx.hex / bunny_tri.hex. 六个数据
+# vga_font.txt / sine256.hex / bunny_vtx.hex / bunny_tri.hex / tex_atlas.hex. 七个数据
 # 文件会复制到输出目录, 这样 $readmemh 的相对路径在输出目录里就能找到,
 # 不用改顶层参数.
 # ----------------------------------------------------------------------
@@ -30,7 +30,7 @@ puts "OUTPUT = $out"
 file mkdir $out
 cd $out
 
-foreach f {main.hex main_d.hex vga_font.txt sine256.hex bunny_vtx.hex bunny_tri.hex} {
+foreach f {main.hex main_d.hex vga_font.txt sine256.hex bunny_vtx.hex bunny_tri.hex tex_atlas.hex} {
     if {![file exists $src/$f]} {
         puts "ERROR: missing $src/$f"
         exit 1

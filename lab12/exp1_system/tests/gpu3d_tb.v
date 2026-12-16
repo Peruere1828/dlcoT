@@ -23,6 +23,16 @@ module gpu3d_tb;
     reg  [9:0]  h_addr = 10'd0;
     reg  [9:0]  v_addr = 10'd0;
     reg         vsync  = 1'b0;
+    reg  [3:0]  vs_div = 4'd0;
+    always @(posedge pclk) begin
+        if (pclk_rst) begin
+            vs_div <= 4'd0;
+            vsync  <= 1'b0;
+        end else begin
+            vs_div <= vs_div + 1'b1;
+            vsync  <= (vs_div[2:0] == 3'd0);
+        end
+    end
 
     reg         cmd_wr = 1'b0;
     reg  [31:0] cmd_data = 32'd0;
@@ -151,32 +161,96 @@ module gpu3d_tb;
         end
     endtask
 
-    function [31:0] fb_word;
-        input integer a;
+    function [11:0] fb_pix_pg;
+        input integer pg;
+        input integer x;
+        input integer y;
+        integer a, off, c, idx;
+        reg [8:0] d;
+        reg b2, b1, b0;
         begin
-            fb_word = u_dut.u_fb.mem[a];
+            a = y * 320 + x;
+            c = a / 4096;
+            off = a % 4096;
+            if (pg == 0) begin
+                case (c)
+                    0: d = u_dut.u_fb.g_chunk[0].u_mem.mem[off];
+                    1: d = u_dut.u_fb.g_chunk[1].u_mem.mem[off];
+                    2: d = u_dut.u_fb.g_chunk[2].u_mem.mem[off];
+                    3: d = u_dut.u_fb.g_chunk[3].u_mem.mem[off];
+                    4: d = u_dut.u_fb.g_chunk[4].u_mem.mem[off];
+                    5: d = u_dut.u_fb.g_chunk[5].u_mem.mem[off];
+                    6: d = u_dut.u_fb.g_chunk[6].u_mem.mem[off];
+                    7: d = u_dut.u_fb.g_chunk[7].u_mem.mem[off];
+                    8: d = u_dut.u_fb.g_chunk[8].u_mem.mem[off];
+                    9: d = u_dut.u_fb.g_chunk[9].u_mem.mem[off];
+                    10: d = u_dut.u_fb.g_chunk[10].u_mem.mem[off];
+                    11: d = u_dut.u_fb.g_chunk[11].u_mem.mem[off];
+                    12: d = u_dut.u_fb.g_chunk[12].u_mem.mem[off];
+                    13: d = u_dut.u_fb.g_chunk[13].u_mem.mem[off];
+                    14: d = u_dut.u_fb.g_chunk[14].u_mem.mem[off];
+                    15: d = u_dut.u_fb.g_chunk[15].u_mem.mem[off];
+                    16: d = u_dut.u_fb.g_chunk[16].u_mem.mem[off];
+                    17: d = u_dut.u_fb.g_chunk[17].u_mem.mem[off];
+                    18: d = u_dut.u_fb.g_chunk[18].u_mem.mem[off];
+                    default: d = 9'd0;
+                endcase
+            end else begin
+                case (c)
+                    0: d = u_dut.u_fb.g_chunk[19].u_mem.mem[off];
+                    1: d = u_dut.u_fb.g_chunk[20].u_mem.mem[off];
+                    2: d = u_dut.u_fb.g_chunk[21].u_mem.mem[off];
+                    3: d = u_dut.u_fb.g_chunk[22].u_mem.mem[off];
+                    4: d = u_dut.u_fb.g_chunk[23].u_mem.mem[off];
+                    5: d = u_dut.u_fb.g_chunk[24].u_mem.mem[off];
+                    6: d = u_dut.u_fb.g_chunk[25].u_mem.mem[off];
+                    7: d = u_dut.u_fb.g_chunk[26].u_mem.mem[off];
+                    8: d = u_dut.u_fb.g_chunk[27].u_mem.mem[off];
+                    9: d = u_dut.u_fb.g_chunk[28].u_mem.mem[off];
+                    10: d = u_dut.u_fb.g_chunk[29].u_mem.mem[off];
+                    11: d = u_dut.u_fb.g_chunk[30].u_mem.mem[off];
+                    12: d = u_dut.u_fb.g_chunk[31].u_mem.mem[off];
+                    13: d = u_dut.u_fb.g_chunk[32].u_mem.mem[off];
+                    14: d = u_dut.u_fb.g_chunk[33].u_mem.mem[off];
+                    15: d = u_dut.u_fb.g_chunk[34].u_mem.mem[off];
+                    16: d = u_dut.u_fb.g_chunk[35].u_mem.mem[off];
+                    17: d = u_dut.u_fb.g_chunk[36].u_mem.mem[off];
+                    18: d = u_dut.u_fb.g_chunk[37].u_mem.mem[off];
+                    default: d = 9'd0;
+                endcase
+            end
+            if (a < 65536) begin
+                idx = pg * 65536 + a;
+                b2 = u_dut.u_fb.mem_bb2_lo[idx];
+                b1 = u_dut.u_fb.mem_bb1_lo[idx];
+                b0 = u_dut.u_fb.mem_bb0_lo[idx];
+            end else begin
+                idx = pg * 16384 + (a - 65536);
+                b2 = u_dut.u_fb.mem_bb2_hi[idx];
+                b1 = u_dut.u_fb.mem_bb1_hi[idx];
+                b0 = u_dut.u_fb.mem_bb0_hi[idx];
+            end
+            fb_pix_pg = {d, b2, b1, b0};
         end
     endfunction
 
-    function [15:0] fb_pix;
+    function [11:0] fb_pix;
         input integer x;
         input integer y;
-        reg [31:0] w;
         begin
-            w = fb_word(y * 160 + x / 2);
-            fb_pix = x[0] ? w[31:16] : w[15:0];
+            fb_pix = fb_pix_pg(u_dut.render_page, x, y);
         end
     endfunction
 
     task check_pix;
         input integer x;
         input integer y;
-        input [15:0] want;
+        input [11:0] want;
         input [8*32-1:0] name;
         begin
             if (fb_pix(x, y) !== want) begin
                 errors = errors + 1;
-                $display("MISMATCH %0s: pix(%0d,%0d)=%04h want %04h",
+                $display("MISMATCH %0s: pix(%0d,%0d)=%03h want %03h",
                          name, x, y, fb_pix(x, y), want);
             end
         end
@@ -237,13 +311,15 @@ module gpu3d_tb;
         end
     endtask
 
+    reg [31:0] pf_id = 32'd100;
     task present_and_read;
         output [31:0] tri_n;
         output [31:0] pix_n;
         begin
             gpu_cmd(8'h03, 24'd0);
-            bus_write(32'h00E0_0008, 32'd100);
-            wait_fence(32'd100);
+            pf_id = pf_id + 1'b1;
+            bus_write(32'h00E0_0008, pf_id);
+            wait_fence(pf_id);
             bus_write(32'h00E0_000C, 32'd1);
             @(posedge cclk);
             tri_n = stats_val;
@@ -253,10 +329,12 @@ module gpu3d_tb;
         end
     endtask
 
-    localparam [15:0] BG    = 16'h001F;
-    localparam [15:0] RED   = 16'hF800;
-    localparam [15:0] NEAR_C = 16'hF000;  // bright 31, base red 31
-    localparam [15:0] FAR_C  = 16'h7000;  // bright 15, base red 31
+    localparam [15:0] BG_C    = 16'h001F;
+    localparam [15:0] RED_C   = 16'hF800;
+    localparam [11:0] BG    = 12'h00F;
+    localparam [11:0] RED   = 12'hF00;
+    localparam [11:0] NEAR_C = 12'hF00;  // bright 31, base red 31
+    localparam [11:0] FAR_C  = 12'h700;  // bright 15, base red 31
 
     reg [31:0] tri_n, pix_n, pix_n2;
     integer k;
@@ -271,11 +349,11 @@ module gpu3d_tb;
         bus_write(32'h00E0_001C, 32'h0000_0001);
 
         // 场景: 深蓝背景, 红光从 -z 打过来, 近处亮, 远处暗
-        send_clear(BG);
+        send_clear(BG_C);
         send_matrix;
         send_depth(16'sd1024, -16'sd255);
         send_light(16'sd0, 16'sd0, -16'sd256, 6'd0);
-        send_draw(16'd2, RED);
+        send_draw(16'd2, RED_C);
         sync_gpu;
 
         check_pix(100, 110, NEAR_C, "near only");
@@ -295,8 +373,8 @@ module gpu3d_tb;
         end
 
         // 三个三角形, 第三个反向绕向, 应被背面剔除
-        send_clear(BG);
-        send_draw(16'd3, RED);
+        send_clear(BG_C);
+        send_draw(16'd3, RED_C);
         sync_gpu;
         check_pix(100, 110, NEAR_C, "cull keeps near");
         present_and_read(tri_n, pix_n2);
@@ -310,9 +388,9 @@ module gpu3d_tb;
         end
 
         // CLEAR 后重画 count=1, 验证深度缓冲也被清掉, 且环境光撑满颜色
-        send_clear(BG);
+        send_clear(BG_C);
         send_light(16'sd0, 16'sd0, 16'sd0, 6'd32);
-        send_draw(16'd1, RED);
+        send_draw(16'd1, RED_C);
         sync_gpu;
         check_pix(100, 110, RED, "depth cleared and ambient");
         check_pix(220, 110, RED, "depth cleared near");

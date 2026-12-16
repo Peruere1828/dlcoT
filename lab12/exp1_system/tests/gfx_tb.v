@@ -143,17 +143,21 @@ module gfx_tb;
         end
     endtask
 
-    // 从帧缓冲里取一个字节
+    // 从帧缓冲里取一个字节, 帧缓冲是 4 个 8 位存储体, 每个再分高低两半
     function [7:0] fb_byte;
         input integer a;
-        reg [31:0] w;
+        integer idx;
+        integer loc;
+        reg hi;
         begin
-            w = u_video.u_gfx.gfb[a / 4];
+            idx = a / 4;
+            hi = (idx >= 16384);
+            loc = hi ? (idx - 16384) : idx;
             case (a % 4)
-                0:       fb_byte = w[7:0];
-                1:       fb_byte = w[15:8];
-                2:       fb_byte = w[23:16];
-                default: fb_byte = w[31:24];
+                0:       fb_byte = hi ? u_video.u_gfx.gfb0b[loc] : u_video.u_gfx.gfb0a[loc];
+                1:       fb_byte = hi ? u_video.u_gfx.gfb1b[loc] : u_video.u_gfx.gfb1a[loc];
+                2:       fb_byte = hi ? u_video.u_gfx.gfb2b[loc] : u_video.u_gfx.gfb2a[loc];
+                default: fb_byte = hi ? u_video.u_gfx.gfb3b[loc] : u_video.u_gfx.gfb3a[loc];
             endcase
         end
     endfunction
