@@ -313,10 +313,10 @@ module gpu_bunny_tb;
         end
 
         check_pix(0,   0,   12'h116, "background");
-        check_pix(160, 120, 12'h853, "body mid");
-        check_pix(160, 150, 12'h864, "body low");
-        check_pix(220, 150, 12'hB65, "lit side");
-        check_pix(150, 110, 12'hA87, "fogged ear");
+        check_pix(160, 120, 12'h630, "body mid");
+        check_pix(160, 150, 12'hA64, "body low");
+        check_pix(220, 150, 12'h940, "lit side");
+        check_pix(150, 110, 12'hB87, "fogged ear");
         check_pix(100, 160, 12'h116, "outside left");
         check_pix(300, 200, 12'h116, "outside right");
 

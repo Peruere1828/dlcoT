@@ -19,6 +19,8 @@
 // 帧缓冲是 320x240 RGB444 双缓冲, 每像素一个地址, 扫描输出 2 倍放大到
 // 640x480. GPU 渲染后台页, PRESENT 后在下一个 VSYNC 上升沿交换前后台.
 // 深度缓冲是 320x240 8 位, 16 位一字放两个像素, 0 最远, 255 最近.
+// 顶点 U 存 17 位连续坐标以消除圆柱 UV 接缝; 亮度与纹理坐标一样按
+// (B*D)/D 做像素级透视校正.
 // ----------------------------------------------------------------------
 module sys_gpu #(
     parameter [8*255:0] VTX_FILE = "bunny_vtx.hex",
@@ -678,8 +680,8 @@ endmodule
 
 
 // ----------------------------------------------------------------------
-// 24 位纹理坐标分子除 16 位分母, 每拍一位共 10 拍.
-// 被除数小于除数 * 1024, 结果取低 8 位做纹理环绕.
+// 24 位分子除 16 位分母, 每拍一位共 10 拍, 用于纹理坐标 u/v 和亮度.
+// 被除数小于除数 * 1024, 纹理坐标取低 8 位做环绕, 亮度取结果再缩小.
 // ----------------------------------------------------------------------
 module gpu_udiv_pix (
     input  wire        clk,
@@ -1260,6 +1262,7 @@ module gpu_core #(
                      S_FRAG_DIV       = 6'd43,
                      S_FRAG_TEX       = 6'd44,
                      S_FRAG_SOLID     = 6'd51,
+                     S_FRAG_BRIGHT    = 6'd52,
                      S_DRAIN          = 6'd45,
                      S_PRESENT        = 6'd46,
                      S_PRESENT2       = 6'd47,
@@ -1331,7 +1334,8 @@ module gpu_core #(
     reg [15:0] fog_near_w, fog_far_w, fog_color_w, fog_slope;
 
     // 顶点取指与顶点光照
-    reg [15:0] vu_lat, vv_lat;
+    reg [16:0] vu_lat;
+    reg [15:0] vv_lat;
     reg signed [7:0] vnx_lat, vny_lat, vnz_lat;
     reg signed [31:0] vdot_r;
 
@@ -1339,7 +1343,8 @@ module gpu_core #(
     reg signed [31:0] v0x, v0y, v0z, v0w;
     reg signed [31:0] v1x, v1y, v1z, v1w;
     reg signed [31:0] v2x, v2y, v2z, v2w;
-    reg [15:0] v0u, v0v, v1u, v1v, v2u, v2v;
+    reg [16:0] v0u, v1u, v2u;
+    reg [15:0] v0v, v1v, v2v;
     reg [15:0] v0b, v1b, v2b;
 
     // 裁剪后的多边形顶点缓存, 最多四个
@@ -1347,7 +1352,8 @@ module gpu_core #(
     reg signed [31:0] b1x, b1y, b1z, b1w;
     reg signed [31:0] b2x, b2y, b2z, b2w;
     reg signed [31:0] b3x, b3y, b3z, b3w;
-    reg [15:0] b0u, b0v, b1u, b1v, b2u, b2v, b3u, b3v;
+    reg [16:0] b0u, b1u, b2u, b3u;
+    reg [15:0] b0v, b1v, b2v, b3v;
     reg [15:0] b0b, b1b, b2b, b3b;
     reg signed [17:0] b0sx, b0sy, b1sx, b1sy, b2sx, b2sy, b3sx, b3sy;
     reg [7:0]  b0d, b1d, b2d, b3d;
@@ -1355,6 +1361,7 @@ module gpu_core #(
     reg [15:0] b0D, b1D, b2D, b3D;
     reg [23:0] b0nu, b1nu, b2nu, b3nu;
     reg [23:0] b0nv, b1nv, b2nv, b3nv;
+    reg [23:0] b0nb, b1nb, b2nb, b3nb;
 
     reg [2:0] poly_n;
     reg [1:0] proj_idx;
@@ -1375,7 +1382,7 @@ module gpu_core #(
     reg [7:0]  vd0, vd1, vd2;
     reg [15:0] vD0, vD1, vD2;
     reg [23:0] vnu0, vnu1, vnu2, vnv0, vnv1, vnv2;
-    reg [15:0] vb0, vb1, vb2;
+    reg [23:0] vb0, vb1, vb2;
 
     // 三角形参数
     reg               tri_cull;
@@ -1464,13 +1471,13 @@ module gpu_core #(
         .quotient (ydiv_q)
     );
 
-    // 像素纹理坐标除法: u/v 两路并行, 各 10 拍
-    reg         pu_start, pv_start;
-    reg  [23:0] pu_dividend, pv_dividend;
-    reg  [15:0] pu_divisor, pv_divisor;
-    wire        pu_busy, pv_busy;
-    wire        pu_done, pv_done;
-    wire [15:0] pu_q, pv_q;
+    // 像素纹理坐标与亮度除法: u/v/亮度三路并行, 各 10 拍
+    reg         pu_start, pv_start, pb_start;
+    reg  [23:0] pu_dividend, pv_dividend, pb_dividend;
+    reg  [15:0] pu_divisor, pv_divisor, pb_divisor;
+    wire        pu_busy, pv_busy, pb_busy;
+    wire        pu_done, pv_done, pb_done;
+    wire [15:0] pu_q, pv_q, pb_q;
 
     gpu_udiv_pix u_pdivu (
         .clk      (clk),
@@ -1494,7 +1501,20 @@ module gpu_core #(
         .quotient (pv_q)
     );
 
+    gpu_udiv_pix u_pdivb (
+        .clk      (clk),
+        .reset    (reset),
+        .start    (pb_start),
+        .dividend (pb_dividend),
+        .divisor  (pb_divisor),
+        .busy     (pb_busy),
+        .done     (pb_done),
+        .quotient (pb_q)
+    );
+
     wire [15:0] tex_addr = {pv_q[7:0], pu_q[7:0]};
+    wire [16:0] pb_sum = {1'b0, pb_q} + 17'd2;
+    wire [5:0] bright_corr_w = (pb_sum[7:2] > 6'd32) ? 6'd32 : pb_sum[7:2];
     reg  [7:0]  tex_rdata;
     always @(posedge clk)
         tex_rdata <= tex_mem[tex_addr];
@@ -1504,7 +1524,7 @@ module gpu_core #(
     reg        pix_odd;
     reg [7:0]  pix_z;
     reg [15:0] d_int_r;
-    reg [23:0] nu_int_r, nv_int_r;
+    reg [23:0] nu_int_r, nv_int_r, nb_int_r;
     reg [5:0]  bright_r;
     reg [5:0]  fog_amt_r;
     reg [8:0]  fog_diff_r;
@@ -1646,6 +1666,18 @@ module gpu_core #(
         end
     endfunction
 
+    function [16:0] sat_u17;
+        input signed [31:0] v;
+        begin
+            if (v < 0)
+                sat_u17 = 17'd0;
+            else if (v > 32'sd131071)
+                sat_u17 = 17'h1ffff;
+            else
+                sat_u17 = v[16:0];
+        end
+    endfunction
+
     function [15:0] lit_color;
         input [15:0] base;
         input [5:0]  bright;
@@ -1686,12 +1718,12 @@ module gpu_core #(
     endfunction
 
     // CMD_TRI 的屏幕坐标来自 arg0..arg2
-    wire signed [17:0] cx0 = clamp_coord({{14{arg0[15]}}, arg0[15:0]});
-    wire signed [17:0] cy0 = clamp_coord({{14{arg0[31]}}, arg0[31:16]});
-    wire signed [17:0] cx1 = clamp_coord({{14{arg1[15]}}, arg1[15:0]});
-    wire signed [17:0] cy1 = clamp_coord({{14{arg1[31]}}, arg1[31:16]});
-    wire signed [17:0] cx2 = clamp_coord({{14{arg2[15]}}, arg2[15:0]});
-    wire signed [17:0] cy2 = clamp_coord({{14{arg2[31]}}, arg2[31:16]});
+    wire signed [17:0] cx0 = clamp_coord({{16{arg0[15]}}, arg0[15:0]});
+    wire signed [17:0] cy0 = clamp_coord({{16{arg0[31]}}, arg0[31:16]});
+    wire signed [17:0] cx1 = clamp_coord({{16{arg1[15]}}, arg1[15:0]});
+    wire signed [17:0] cy1 = clamp_coord({{16{arg1[31]}}, arg1[31:16]});
+    wire signed [17:0] cx2 = clamp_coord({{16{arg2[15]}}, arg2[15:0]});
+    wire signed [17:0] cy2 = clamp_coord({{16{arg2[31]}}, arg2[31:16]});
 
     // 面积与绕向
     wire signed [17:0] dx10 = r_x1 - r_x0;
@@ -1782,7 +1814,7 @@ module gpu_core #(
     wire signed [31:0] sva_y = (cur_edge_a == 2'd0) ? v0y : (cur_edge_a == 2'd1) ? v1y : v2y;
     wire signed [31:0] sva_z = (cur_edge_a == 2'd0) ? v0z : (cur_edge_a == 2'd1) ? v1z : v2z;
     wire signed [31:0] sva_w = (cur_edge_a == 2'd0) ? v0w : (cur_edge_a == 2'd1) ? v1w : v2w;
-    wire signed [31:0] sva_u = (cur_edge_a == 2'd0) ? {16'd0, v0u} : (cur_edge_a == 2'd1) ? {16'd0, v1u} : {16'd0, v2u};
+    wire signed [31:0] sva_u = (cur_edge_a == 2'd0) ? {15'd0, v0u} : (cur_edge_a == 2'd1) ? {15'd0, v1u} : {15'd0, v2u};
     wire signed [31:0] sva_v = (cur_edge_a == 2'd0) ? {16'd0, v0v} : (cur_edge_a == 2'd1) ? {16'd0, v1v} : {16'd0, v2v};
     wire signed [31:0] sva_b = (cur_edge_a == 2'd0) ? {16'd0, v0b} : (cur_edge_a == 2'd1) ? {16'd0, v1b} : {16'd0, v2b};
 
@@ -1790,7 +1822,7 @@ module gpu_core #(
     wire signed [31:0] svb_y = (cur_edge_b == 2'd0) ? v0y : (cur_edge_b == 2'd1) ? v1y : v2y;
     wire signed [31:0] svb_z = (cur_edge_b == 2'd0) ? v0z : (cur_edge_b == 2'd1) ? v1z : v2z;
     wire signed [31:0] svb_w = (cur_edge_b == 2'd0) ? v0w : (cur_edge_b == 2'd1) ? v1w : v2w;
-    wire signed [31:0] svb_u = (cur_edge_b == 2'd0) ? {16'd0, v0u} : (cur_edge_b == 2'd1) ? {16'd0, v1u} : {16'd0, v2u};
+    wire signed [31:0] svb_u = (cur_edge_b == 2'd0) ? {15'd0, v0u} : (cur_edge_b == 2'd1) ? {15'd0, v1u} : {15'd0, v2u};
     wire signed [31:0] svb_v = (cur_edge_b == 2'd0) ? {16'd0, v0v} : (cur_edge_b == 2'd1) ? {16'd0, v1v} : {16'd0, v2v};
     wire signed [31:0] svb_b = (cur_edge_b == 2'd0) ? {16'd0, v0b} : (cur_edge_b == 2'd1) ? {16'd0, v1b} : {16'd0, v2b};
 
@@ -1823,22 +1855,28 @@ module gpu_core #(
                                   (cl_r < -36'sd2147483648) ? 32'sh8000_0000 :
                                   cl_r[31:0];
     reg  signed [31:0] cl_val_r;
-    wire [15:0] cl_val_u_w = sat_u16(cl_val_r);
+    wire [16:0] cl_val_u17_w = sat_u17(cl_val_r);
+    wire [15:0] cl_val_u16_w = sat_u16(cl_val_r);
 
     // 投影顶点选择
     wire signed [31:0] psel_x = (proj_idx == 2'd0) ? b0x : (proj_idx == 2'd1) ? b1x : (proj_idx == 2'd2) ? b2x : b3x;
     wire signed [31:0] psel_y = (proj_idx == 2'd0) ? b0y : (proj_idx == 2'd1) ? b1y : (proj_idx == 2'd2) ? b2y : b3y;
     wire signed [31:0] psel_z = (proj_idx == 2'd0) ? b0z : (proj_idx == 2'd1) ? b1z : (proj_idx == 2'd2) ? b2z : b3z;
     wire signed [31:0] psel_w = (proj_idx == 2'd0) ? b0w : (proj_idx == 2'd1) ? b1w : (proj_idx == 2'd2) ? b2w : b3w;
-    wire [15:0] psel_u = (proj_idx == 2'd0) ? b0u : (proj_idx == 2'd1) ? b1u : (proj_idx == 2'd2) ? b2u : b3u;
+    wire [16:0] psel_u = (proj_idx == 2'd0) ? b0u : (proj_idx == 2'd1) ? b1u : (proj_idx == 2'd2) ? b2u : b3u;
     wire [15:0] psel_v = (proj_idx == 2'd0) ? b0v : (proj_idx == 2'd1) ? b1v : (proj_idx == 2'd2) ? b2v : b3v;
+    wire [15:0] psel_b = (proj_idx == 2'd0) ? b0b : (proj_idx == 2'd1) ? b1b : (proj_idx == 2'd2) ? b2b : b3b;
 
     wire [31:0] pD_tmp = ({16'd0, xf_invw}) << 2;
     wire [15:0] pD_w = (pD_tmp > 32'd65535) ? 16'hffff : pD_tmp[15:0];
-    wire [31:0] pnu_prod = psel_u * pD_w;
+    wire [31:0] psel_u32 = {15'd0, psel_u};
+    wire [31:0] pD_w32 = {16'd0, pD_w};
+    wire [31:0] pnu_prod = psel_u32 * pD_w32;
     wire [31:0] pnv_prod = psel_v * pD_w;
+    wire [31:0] pnb_prod = psel_b * pD_w;
     wire [23:0] pnu_w = pnu_prod[31:8];
     wire [23:0] pnv_w = pnv_prod[31:8];
+    wire [23:0] pnb_w = pnb_prod[31:8];
 
     // 属性平面梯度用的顶点差
     wire signed [13:0] rx0s = $signed(r_x0[13:0]);
@@ -1897,9 +1935,8 @@ module gpu_core #(
     wire signed [47:0] nv_sh = f_nv >>> 16;
     wire [23:0] nv_int_w = (nv_sh < 0) ? 24'd0 : (nv_sh > 48'sd16777215) ? 24'hffffff : nv_sh[23:0];
 
-    wire signed [47:0] b_sh = f_b >>> 16;
-    wire [15:0] b_int_w = (b_sh < 0) ? 16'd0 : (b_sh > 48'sd32768) ? 16'd32768 : b_sh[15:0];
-    wire [5:0] bright6_w = (b_int_w[15:10] > 6'd32) ? 6'd32 : b_int_w[15:10];
+    wire signed [47:0] nb_sh = f_b >>> 16;
+    wire [23:0] nb_int_w = (nb_sh < 0) ? 24'd0 : (nb_sh > 48'sd16777215) ? 24'hffffff : nb_sh[23:0];
 
     wire [15:0] tex_color_w = {tex_rdata[7:5], tex_rdata[7:6],
                                tex_rdata[4:2], tex_rdata[4:2],
@@ -1948,20 +1985,20 @@ module gpu_core #(
         tex_enable = 1'b0;
         fog_en = 1'b0; fog_near_w = 16'd0; fog_far_w = 16'd0;
         fog_color_w = 16'd0; fog_slope = 16'd0;
-        vu_lat = 16'd0; vv_lat = 16'd0;
+        vu_lat = 17'd0; vv_lat = 16'd0;
         vnx_lat = 8'sd0; vny_lat = 8'sd0; vnz_lat = 8'sd0; vdot_r = 32'sd0;
         dot_x_r = 32'sd0; dot_y_r = 32'sd0; dot_z_r = 32'sd0;
         v0x = 32'sd0; v0y = 32'sd0; v0z = 32'sd0; v0w = 32'sd0;
         v1x = 32'sd0; v1y = 32'sd0; v1z = 32'sd0; v1w = 32'sd0;
         v2x = 32'sd0; v2y = 32'sd0; v2z = 32'sd0; v2w = 32'sd0;
-        v0u = 16'd0; v0v = 16'd0; v1u = 16'd0; v1v = 16'd0; v2u = 16'd0; v2v = 16'd0;
+        v0u = 17'd0; v0v = 16'd0; v1u = 17'd0; v1v = 16'd0; v2u = 17'd0; v2v = 16'd0;
         v0b = 16'd0; v1b = 16'd0; v2b = 16'd0;
         b0x = 32'sd0; b0y = 32'sd0; b0z = 32'sd0; b0w = 32'sd0;
         b1x = 32'sd0; b1y = 32'sd0; b1z = 32'sd0; b1w = 32'sd0;
         b2x = 32'sd0; b2y = 32'sd0; b2z = 32'sd0; b2w = 32'sd0;
         b3x = 32'sd0; b3y = 32'sd0; b3z = 32'sd0; b3w = 32'sd0;
-        b0u = 16'd0; b0v = 16'd0; b1u = 16'd0; b1v = 16'd0;
-        b2u = 16'd0; b2v = 16'd0; b3u = 16'd0; b3v = 16'd0;
+        b0u = 17'd0; b0v = 16'd0; b1u = 17'd0; b1v = 16'd0;
+        b2u = 17'd0; b2v = 16'd0; b3u = 17'd0; b3v = 16'd0;
         b0b = 16'd0; b1b = 16'd0; b2b = 16'd0; b3b = 16'd0;
         b0sx = 18'sd0; b0sy = 18'sd0; b1sx = 18'sd0; b1sy = 18'sd0;
         b2sx = 18'sd0; b2sy = 18'sd0; b3sx = 18'sd0; b3sy = 18'sd0;
@@ -1970,6 +2007,7 @@ module gpu_core #(
         b0D = 16'd0; b1D = 16'd0; b2D = 16'd0; b3D = 16'd0;
         b0nu = 24'd0; b1nu = 24'd0; b2nu = 24'd0; b3nu = 24'd0;
         b0nv = 24'd0; b1nv = 24'd0; b2nv = 24'd0; b3nv = 24'd0;
+        b0nb = 24'd0; b1nb = 24'd0; b2nb = 24'd0; b3nb = 24'd0;
         poly_n = 3'd3; proj_idx = 2'd0; sub_draw = 1'b0;
         clip_step = 1'b0;
         edge0_a = 2'd0; edge0_b = 2'd0; edge1_a = 2'd0; edge1_b = 2'd0;
@@ -1986,7 +2024,7 @@ module gpu_core #(
         vD0 = 16'd0; vD1 = 16'd0; vD2 = 16'd0;
         vnu0 = 24'd0; vnu1 = 24'd0; vnu2 = 24'd0;
         vnv0 = 24'd0; vnv1 = 24'd0; vnv2 = 24'd0;
-        vb0 = 16'd0; vb1 = 16'd0; vb2 = 16'd0;
+        vb0 = 24'd0; vb1 = 24'd0; vb2 = 24'd0;
         tri_cull = 1'b0; tri_z_en = 1'b0; tri_lit = 1'b0; tri_tex_en = 1'b0; tri_color = 16'd0;
         r_x0 = 18'sd0; r_y0 = 18'sd0; r_x1 = 18'sd0; r_y1 = 18'sd0; r_x2 = 18'sd0; r_y2 = 18'sd0;
         r_a0 = 18'sd0; r_b0 = 18'sd0; r_a1 = 18'sd0; r_b1 = 18'sd0; r_a2 = 18'sd0; r_b2 = 18'sd0;
@@ -2016,11 +2054,11 @@ module gpu_core #(
         xdiv_dividend = 56'd0; ydiv_dividend = 56'd0;
         xdiv_divisor = 32'd0; ydiv_divisor = 32'd0;
         xdiv_neg = 1'b0; ydiv_neg = 1'b0;
-        pu_start = 1'b0; pv_start = 1'b0;
-        pu_dividend = 24'd0; pv_dividend = 24'd0;
-        pu_divisor = 16'd1; pv_divisor = 16'd1;
+        pu_start = 1'b0; pv_start = 1'b0; pb_start = 1'b0;
+        pu_dividend = 24'd0; pv_dividend = 24'd0; pb_dividend = 24'd0;
+        pu_divisor = 16'd1; pv_divisor = 16'd1; pb_divisor = 16'd1;
         pix_addr = 16'd0; pix_odd = 1'b0; pix_z = 8'd0; drain_cnt = 2'd0;
-        d_int_r = 16'd0; nu_int_r = 24'd0; nv_int_r = 24'd0; bright_r = 6'd0;
+        d_int_r = 16'd0; nu_int_r = 24'd0; nv_int_r = 24'd0; nb_int_r = 24'd0; bright_r = 6'd0;
         fog_amt_r = 6'd0;
         fog_diff_r = 9'd0;
         fog_full_r = 1'b0;
@@ -2063,6 +2101,7 @@ module gpu_core #(
             ydiv_start <= 1'b0;
             pu_start <= 1'b0;
             pv_start <= 1'b0;
+            pb_start <= 1'b0;
             sub_draw <= 1'b0;
             poly_n <= 3'd3;
             tex_enable <= 1'b0;
@@ -2080,6 +2119,7 @@ module gpu_core #(
             ydiv_start <= 1'b0;
             pu_start <= 1'b0;
             pv_start <= 1'b0;
+            pb_start <= 1'b0;
 
             if (busy)
                 frame_cycles <= frame_cycles + 1'b1;
@@ -2257,7 +2297,7 @@ module gpu_core #(
                     xf_vx <= $signed(vtx_rdata[15:0]);
                     xf_vy <= $signed(vtx_rdata[31:16]);
                     xf_vz <= $signed(vtx_rdata[47:32]);
-                    vu_lat <= vtx_rdata[79:64];
+                    vu_lat <= {vtx_rdata[48], vtx_rdata[79:64]};
                     vv_lat <= vtx_rdata[95:80];
                     vnx_lat <= $signed(vtx_rdata[103:96]);
                     vny_lat <= $signed(vtx_rdata[111:104]);
@@ -2443,9 +2483,9 @@ module gpu_core #(
                                 3'd1: b0y <= cl_val_r;
                                 3'd2: b0z <= cl_val_r;
                                 3'd3: b0w <= cl_val_r;
-                                3'd4: b0u <= cl_val_u_w;
-                                3'd5: b0v <= cl_val_u_w;
-                                default: b0b <= cl_val_u_w;
+                                3'd4: b0u <= cl_val_u17_w;
+                                3'd5: b0v <= cl_val_u16_w;
+                                default: b0b <= cl_val_u16_w;
                             endcase
                         end
                         2'd1: begin
@@ -2454,9 +2494,9 @@ module gpu_core #(
                                 3'd1: b1y <= cl_val_r;
                                 3'd2: b1z <= cl_val_r;
                                 3'd3: b1w <= cl_val_r;
-                                3'd4: b1u <= cl_val_u_w;
-                                3'd5: b1v <= cl_val_u_w;
-                                default: b1b <= cl_val_u_w;
+                                3'd4: b1u <= cl_val_u17_w;
+                                3'd5: b1v <= cl_val_u16_w;
+                                default: b1b <= cl_val_u16_w;
                             endcase
                         end
                         2'd2: begin
@@ -2465,9 +2505,9 @@ module gpu_core #(
                                 3'd1: b2y <= cl_val_r;
                                 3'd2: b2z <= cl_val_r;
                                 3'd3: b2w <= cl_val_r;
-                                3'd4: b2u <= cl_val_u_w;
-                                3'd5: b2v <= cl_val_u_w;
-                                default: b2b <= cl_val_u_w;
+                                3'd4: b2u <= cl_val_u17_w;
+                                3'd5: b2v <= cl_val_u16_w;
+                                default: b2b <= cl_val_u16_w;
                             endcase
                         end
                         default: begin
@@ -2476,9 +2516,9 @@ module gpu_core #(
                                 3'd1: b3y <= cl_val_r;
                                 3'd2: b3z <= cl_val_r;
                                 3'd3: b3w <= cl_val_r;
-                                3'd4: b3u <= cl_val_u_w;
-                                3'd5: b3v <= cl_val_u_w;
-                                default: b3b <= cl_val_u_w;
+                                3'd4: b3u <= cl_val_u17_w;
+                                3'd5: b3v <= cl_val_u16_w;
+                                default: b3b <= cl_val_u16_w;
                             endcase
                         end
                     endcase
@@ -2524,19 +2564,19 @@ module gpu_core #(
                             case (proj_idx)
                                 2'd0: begin
                                     b0sx <= xf_sx; b0sy <= xf_sy; b0d <= xf_depth; b0iw <= xf_invw;
-                                    b0D <= pD_w; b0nu <= pnu_w; b0nv <= pnv_w;
+                                    b0D <= pD_w; b0nu <= pnu_w; b0nv <= pnv_w; b0nb <= pnb_w;
                                 end
                                 2'd1: begin
                                     b1sx <= xf_sx; b1sy <= xf_sy; b1d <= xf_depth; b1iw <= xf_invw;
-                                    b1D <= pD_w; b1nu <= pnu_w; b1nv <= pnv_w;
+                                    b1D <= pD_w; b1nu <= pnu_w; b1nv <= pnv_w; b1nb <= pnb_w;
                                 end
                                 2'd2: begin
                                     b2sx <= xf_sx; b2sy <= xf_sy; b2d <= xf_depth; b2iw <= xf_invw;
-                                    b2D <= pD_w; b2nu <= pnu_w; b2nv <= pnv_w;
+                                    b2D <= pD_w; b2nu <= pnu_w; b2nv <= pnv_w; b2nb <= pnb_w;
                                 end
                                 default: begin
                                     b3sx <= xf_sx; b3sy <= xf_sy; b3d <= xf_depth; b3iw <= xf_invw;
-                                    b3D <= pD_w; b3nu <= pnu_w; b3nv <= pnv_w;
+                                    b3D <= pD_w; b3nu <= pnu_w; b3nv <= pnv_w; b3nb <= pnb_w;
                                 end
                             endcase
                             if ((poly_n == 3'd3 && proj_idx == 2'd2) || (poly_n == 3'd4 && proj_idx == 2'd3)) begin
@@ -2554,18 +2594,18 @@ module gpu_core #(
                 S_TRI_LOAD: begin
                     if (!sub_draw) begin
                         vx0 <= b0sx; vy0 <= b0sy; vd0 <= b0d;
-                        vD0 <= b0D; vnu0 <= b0nu; vnv0 <= b0nv; vb0 <= b0b;
+                        vD0 <= b0D; vnu0 <= b0nu; vnv0 <= b0nv; vb0 <= b0nb;
                         vx1 <= b1sx; vy1 <= b1sy; vd1 <= b1d;
-                        vD1 <= b1D; vnu1 <= b1nu; vnv1 <= b1nv; vb1 <= b1b;
+                        vD1 <= b1D; vnu1 <= b1nu; vnv1 <= b1nv; vb1 <= b1nb;
                         vx2 <= b2sx; vy2 <= b2sy; vd2 <= b2d;
-                        vD2 <= b2D; vnu2 <= b2nu; vnv2 <= b2nv; vb2 <= b2b;
+                        vD2 <= b2D; vnu2 <= b2nu; vnv2 <= b2nv; vb2 <= b2nb;
                     end else begin
                         vx0 <= b0sx; vy0 <= b0sy; vd0 <= b0d;
-                        vD0 <= b0D; vnu0 <= b0nu; vnv0 <= b0nv; vb0 <= b0b;
+                        vD0 <= b0D; vnu0 <= b0nu; vnv0 <= b0nv; vb0 <= b0nb;
                         vx1 <= b2sx; vy1 <= b2sy; vd1 <= b2d;
-                        vD1 <= b2D; vnu1 <= b2nu; vnv1 <= b2nv; vb1 <= b2b;
+                        vD1 <= b2D; vnu1 <= b2nu; vnv1 <= b2nv; vb1 <= b2nb;
                         vx2 <= b3sx; vy2 <= b3sy; vd2 <= b3d;
-                        vD2 <= b3D; vnu2 <= b3nu; vnv2 <= b3nv; vb2 <= b3b;
+                        vD2 <= b3D; vnu2 <= b3nu; vnv2 <= b3nv; vb2 <= b3nb;
                     end
                     state <= S_SETUP0;
                 end
@@ -2573,16 +2613,16 @@ module gpu_core #(
                 // ------------------------------------------------
                 // 三角形 setup
                 S_SETUP0: begin
-                    r_x0 <= clamp_coord({{14{vx0[15]}}, vx0[15:0]});
-                    r_y0 <= clamp_coord({{14{vy0[15]}}, vy0[15:0]});
-                    r_x1 <= clamp_coord({{14{vx1[15]}}, vx1[15:0]});
-                    r_y1 <= clamp_coord({{14{vy1[15]}}, vy1[15:0]});
-                    r_x2 <= clamp_coord({{14{vx2[15]}}, vx2[15:0]});
-                    r_y2 <= clamp_coord({{14{vy2[15]}}, vy2[15:0]});
+                    r_x0 <= clamp_coord({{14{vx0[17]}}, vx0});
+                    r_y0 <= clamp_coord({{14{vy0[17]}}, vy0});
+                    r_x1 <= clamp_coord({{14{vx1[17]}}, vx1});
+                    r_y1 <= clamp_coord({{14{vy1[17]}}, vy1});
+                    r_x2 <= clamp_coord({{14{vx2[17]}}, vx2});
+                    r_y2 <= clamp_coord({{14{vy2[17]}}, vy2});
                     r_D0 <= {8'd0, vD0}; r_D1 <= {8'd0, vD1}; r_D2 <= {8'd0, vD2};
                     r_nu0 <= vnu0; r_nu1 <= vnu1; r_nu2 <= vnu2;
                     r_nv0 <= vnv0; r_nv1 <= vnv1; r_nv2 <= vnv2;
-                    r_br0 <= {8'd0, vb0}; r_br1 <= {8'd0, vb1}; r_br2 <= {8'd0, vb2};
+                    r_br0 <= vb0; r_br1 <= vb1; r_br2 <= vb2;
                     state <= S_SETUP1;
                 end
 
@@ -2774,7 +2814,7 @@ module gpu_core #(
                         d_int_r  <= d_int_w;
                         nu_int_r <= nu_int_w;
                         nv_int_r <= nv_int_w;
-                        bright_r <= bright6_w;
+                        nb_int_r <= nb_int_w;
                         state    <= S_FRAG_DEPTH;
                     end else begin
                         state <= S_TRI_ADV;
@@ -2828,6 +2868,11 @@ module gpu_core #(
                         (pix_z > (px[0] ? z_rdata[15:8] : z_rdata[7:0]))) begin
                         pix_addr <= tri_addr;
                         pix_odd  <= px[0];
+                        if (tri_lit || tri_tex_en) begin
+                            pb_dividend <= nb_int_r;
+                            pb_divisor  <= (d_int_r == 16'd0) ? 16'd1 : d_int_r;
+                            pb_start    <= 1'b1;
+                        end
                         if (tri_tex_en) begin
                             pu_dividend <= nu_int_r;
                             pv_dividend <= nv_int_r;
@@ -2836,11 +2881,21 @@ module gpu_core #(
                             pu_start    <= 1'b1;
                             pv_start    <= 1'b1;
                             state       <= S_FRAG_DIV;
+                        end else if (tri_lit) begin
+                            state <= S_FRAG_BRIGHT;
                         end else begin
                             state <= S_FRAG_SOLID;
                         end
                     end else begin
                         state <= S_TRI_ADV;
+                    end
+                end
+
+                // 实心像素先等透视校正亮度除法完成, 再进入混合
+                S_FRAG_BRIGHT: begin
+                    if (pb_done) begin
+                        bright_r <= bright_corr_w;
+                        state    <= S_FRAG_SOLID;
                     end
                 end
 
@@ -2874,8 +2929,10 @@ module gpu_core #(
                     fog_diff_r <= fog_diff_w;
                     fog_full_r <= (pix_z <= fog_far_w[7:0]);
                     fog_amt_r  <= fog_en ? fog_amt_d : 6'd0;
-                    if (pu_done && pv_done)
-                        state <= S_FRAG_TEX;
+                    if (pu_done && pv_done && pb_done) begin
+                        bright_r <= bright_corr_w;
+                        state    <= S_FRAG_TEX;
+                    end
                 end
 
                 S_FRAG_TEX: begin

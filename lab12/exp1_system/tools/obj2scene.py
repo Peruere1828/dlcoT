@@ -9,7 +9,7 @@
 
 顶点 16 字节:
   w0 = {y[15:0], x[15:0]}
-  w1 = {16'h0, z[15:0]}
+  w1 = {15'h0, u[16], z[15:0]}      (u[16] 为 17 位展开 U 的最高位)
   w2 = {v[15:0], u[15:0]}           (Q8.8, 256 纹素对应 65536)
   w3 = {8'h0, nz[7:0], ny[7:0], nx[7:0]}  (平滑顶点法线, 长度约 127)
 三角形 16 字节:
@@ -22,7 +22,8 @@
 格子里的顶点, 去掉退化面和重复面. 聚类后按有向边平衡做拓扑修复:
 去掉与邻面绕向冲突的折叠面, 用已有顶点扇形封住剩余边界环, 再去掉
 正反重叠的重复面, 分裂非流形顶点并二次补洞, 得到闭合流形网格.
-975 个顶点, 1904 个三角形.
+圆柱 UV 在接缝处把 U 展开为 17 位连续值并复制接缝顶点, 避免跨接缝
+三角形里 U 从 65535 跳回 0. 995 个顶点, 1904 个三角形.
 """
 import os
 import sys
@@ -293,23 +294,67 @@ def main():
     vn = vn / vl[:, None]
     vn8 = np.clip(np.round(vn * 127.0).astype(np.int64), -127, 127)
 
-    # 圆柱 UV: 绕 y 轴一圈映射 u, 高度映射 v
+    # 圆柱 UV: 绕 y 轴一圈映射 u, 高度映射 v.
+    # 为避免接缝三角形里 U 从 65535 直接插值到 0, 接缝附近的三角形把 U
+    # 展开为 17 位连续坐标, 并按需复制接缝顶点. 选择 323.2 度作为切线,
+    # 使复制后的顶点总数 995 仍不超过 1024 的顶点 ROM 容量.
     cx = (vi[:, 0].min() + vi[:, 0].max()) / 2.0
     cz = (vi[:, 2].min() + vi[:, 2].max()) / 2.0
     ymin = float(vi[:, 1].min())
     ymax = float(vi[:, 1].max())
     ang = np.arctan2(vi[:, 2] - cz, vi[:, 0] - cx)
-    uf = (ang / (2.0 * np.pi) + 0.5) * 65536.0
+    cut = np.deg2rad(323.2)
+    turn = np.mod(ang - cut, 2.0 * np.pi) / (2.0 * np.pi)
+    ubase = np.floor(turn * 65536.0 + 0.5).astype(np.int64) % 65536
     vf = (vi[:, 1] - ymin) / max(1.0, (ymax - ymin)) * 65536.0
-    u16 = np.clip(np.round(uf), 0, 65535).astype(np.int64)
     v16 = np.clip(np.round(vf), 0, 65535).astype(np.int64)
 
+    nf2 = []
+    extra_vert = []
+    vid_map = {}
+    seam_count = 0
+    for a, b, c in nf:
+        ids = [int(a), int(b), int(c)]
+        us = [int(ubase[i]) for i in ids]
+        if max(us) - min(us) > 32768:
+            # 绕切线展开: 把低 U 一侧加上 65536, 使三点连续.
+            seam_count += 1
+            ref = us[0]
+            adj = [ref + ((x - ref + 32768) % 65536 - 32768) for x in us]
+            if min(adj) < 0:
+                adj = [x + 65536 for x in adj]
+        else:
+            adj = us
+        out_ids = []
+        for old, uval in zip(ids, adj):
+            if uval == int(ubase[old]):
+                out_ids.append(old)
+            else:
+                key = (old, int(uval))
+                if key not in vid_map:
+                    vid_map[key] = len(vi) + len(extra_vert)
+                    extra_vert.append((old, int(uval)))
+                out_ids.append(vid_map[key])
+        nf2.append(out_ids)
+    nf = np.array(nf2, dtype=np.int64)
+    n_vert = len(vi) + len(extra_vert)
+    if n_vert > VTX_CAP:
+        raise SystemExit("UV seam split too large: %d vertices" % n_vert)
+
     vtx_lines = []
-    for i, (x, y, z) in enumerate(vi):
+    for j in range(n_vert):
+        if j < len(vi):
+            old = j
+            x, y, z = vi[old]
+            uval = int(ubase[old])
+        else:
+            old, uval = extra_vert[j - len(vi)]
+            x, y, z = vi[old]
+        nx_, ny_, nz_ = [int(t) & 0xFF for t in vn8[old]]
         w0 = (int(y) & 0xFFFF) << 16 | (int(x) & 0xFFFF)
-        w1 = int(z) & 0xFFFF
-        nx_, ny_, nz_ = [int(t) & 0xFF for t in vn8[i]]
-        w2 = (int(v16[i]) & 0xFFFF) << 16 | (int(u16[i]) & 0xFFFF)
+        # w1 低位存 z, bit16 存 U 的第 17 位; 旧格式该位恒为 0.
+        w1 = int(z) & 0xFFFF | ((uval >> 16) & 1) << 16
+        w2 = (int(v16[old]) & 0xFFFF) << 16 | (uval & 0xFFFF)
         w3 = (nz_ << 16) | (ny_ << 8) | nx_
         val = (w3 << 96) | (w2 << 64) | (w1 << 32) | w0
         vtx_lines.append("%032x" % val)
@@ -332,10 +377,11 @@ def main():
         f.write("\n".join(tri_lines) + "\n")
     with open(os.path.join(root, "sw", "bunny_scene.h"), "w") as f:
         f.write("#ifndef BUNNY_SCENE_H\n#define BUNNY_SCENE_H\n")
-        f.write("#define BUNNY_VTX_COUNT %d\n" % len(vi))
+        f.write("#define BUNNY_VTX_COUNT %d\n" % n_vert)
         f.write("#define BUNNY_TRI_COUNT %d\n" % len(nf))
         f.write("#endif\n")
-    print("bunny: %d vertices, %d triangles" % (len(vi), len(nf)))
+    print("uv seam: %d triangles, %d duplicate vertices" % (seam_count, len(extra_vert)))
+    print("bunny: %d vertices, %d triangles" % (n_vert, len(nf)))
 
 
 if __name__ == "__main__":

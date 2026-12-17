@@ -364,6 +364,38 @@ module gpu_tb;
             $display("MISMATCH vsync count=%0d", vsync_val);
         end
 
+        // ---------------- 7. 负屏幕坐标裁剪 ----------------
+        // 屏幕外顶点保持负坐标并由光栅正常裁剪.
+        gpu_cmd(8'h01, 24'd0);
+        bus_write(32'h00E0_0000, {16'd0, RED_C});
+        bus_write(32'h00E0_0008, 32'd8);
+        wait_fence(32'd8);
+
+        gpu_cmd(8'h02, 24'd0);
+        bus_write(32'h00E0_0000, {16'd20,  16'd65136});   // (-100,20)
+        bus_write(32'h00E0_0000, {16'd20,  16'd20});
+        bus_write(32'h00E0_0000, {16'd120, 16'd20});
+        bus_write(32'h00E0_0000, {16'd0,   16'h07E0});
+        bus_write(32'h00E0_0008, 32'd9);
+        wait_fence(32'd9);
+        check_pix(10,  30, GREEN, "negative x vertex inside");
+        check_pix(300, 30, RED,   "negative x vertex clipped right");
+
+        gpu_cmd(8'h01, 24'd0);
+        bus_write(32'h00E0_0000, {16'd0, RED_C});
+        bus_write(32'h00E0_0008, 32'd10);
+        wait_fence(32'd10);
+
+        gpu_cmd(8'h02, 24'd0);
+        bus_write(32'h00E0_0000, {16'd65436, 16'd160});   // (160,-100)
+        bus_write(32'h00E0_0000, {16'd100,   16'd30});
+        bus_write(32'h00E0_0000, {16'd100,   16'd160});
+        bus_write(32'h00E0_0000, {16'd0,     16'h07E0});
+        bus_write(32'h00E0_0008, 32'd11);
+        wait_fence(32'd11);
+        check_pix(140, 60,  GREEN, "negative y vertex inside");
+        check_pix(100, 200, RED,   "negative y vertex clipped bottom");
+
         if (errors == 0)
             $display("TEST PASSED");
         else
