@@ -1,0 +1,968 @@
+\documentclass[UTF8,11pt,a4paper]{ctexart}
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{listings}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+\geometry{left=2.5cm,right=2.5cm,top=2.6cm,bottom=2.6cm}
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0.25em}
+\linespread{1.25}
+\setlength{\emergencystretch}{3em}
+\tolerance=2000
+\hbadness=10000
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  urlcolor=blue!50!black,
+  citecolor=black,
+  pdftitle={Lab12 实验报告：串口鼠标与 GPU 图形系统},
+  pdfauthor={}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Lab12 实验报告}
+\fancyhead[R]{\small 串口鼠标与 GPU 图形系统}
+\fancyfoot[C]{\small \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\captionsetup{font=small,labelsep=quad}
+\setlist[itemize]{leftmargin=2em,itemsep=0.15em,topsep=0.25em}
+\setlist[enumerate]{leftmargin=2em,itemsep=0.15em,topsep=0.25em}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!25},
+  backgroundcolor=\color{black!2},
+  numbers=left,
+  numberstyle=\tiny\color{black!45},
+  numbersep=8pt,
+  xleftmargin=1.6em,
+  framexleftmargin=1.2em,
+  showstringspaces=false,
+  tabsize=4
+}
+
+% 图片占位：后续把占位框替换为 \includegraphics 即可
+\newcommand{\placeholderfig}[3]{%
+  \begin{figure}[H]
+    \centering
+    \begin{tikzpicture}
+      \draw[dashed,gray!55,rounded corners=2pt] (0,0) rectangle (12.5,5.0);
+      \node[gray!75] at (6.25,2.5) {\small 图片占位};
+    \end{tikzpicture}
+    \caption{#2}
+    \label{#3}
+  \end{figure}
+}
+
+\newcommand{\addr}[1]{\texttt{#1}}
+
+\begin{document}
+
+\thispagestyle{plain}
+
+\begin{center}
+  {\LARGE\bfseries Lab12 实验报告：串口鼠标与 GPU 图形系统}\\[1.2em]
+  \begin{tabular}{rl}
+    学号： & \underline{\hspace{5.2cm}} \\[0.5em]
+    姓名： & \underline{\hspace{5.2cm}} \\[0.5em]
+    日期： & 2026 年 11 月—12 月
+  \end{tabular}
+\end{center}
+
+\vspace{1em}
+
+\tableofcontents
+\newpage
+
+\section{实验目的}
+
+\begin{enumerate}
+  \item 把 RV32IM CPU、内存映射总线、串口、VGA 显示和图形加速器组合成一个完整的计算机系统，并让各模块在真实开发板上协同工作。
+  \item 设计一条从串口鼠标到三维图形显示的完整数据通路，理解输入设备、中断、软件驱动、GPU 命令队列和显示扫描之间的分工与同步关系。
+  \item 掌握串口鼠标报文的解析与寄存器的设计方法，区分累计位移、按键状态、待处理标志和应答操作，避免输入报文污染命令行数据流。
+  \item 设计并实现一个固定管线三维 GPU，包括命令 FIFO、顶点矩阵变换、近平面裁剪、透视除法、背面剔除、三角形光栅化、Z-buffer、逐顶点光照、透视校正纹理和线性雾。
+  \item 掌握双缓冲帧缓冲和场同步翻页的工作方式，使 320×240 内部渲染与 640×480 VGA 扫描并行进行，稳定在 60fps。
+  \item 掌握定点运算在图形管线中的组织方式，理解资源、时钟频率、流水级数和画面质量之间的权衡，并用逐帧参考模型和 testbench 验证硬件结果。
+\end{enumerate}
+
+\section{实验原理}
+
+\subsection{系统总体结构}
+
+本实验的主线是 \textbf{串口鼠标 → GPU → VGA 显示}。PC 上的鼠标位移由主机脚本 \texttt{serial\_mouse.py} 打包成六字节串口报文，经开发板 J6 的 USB-UART 接口送入 FPGA。串口接收模块完成 115200 8N1 解帧后，把鼠标报文与普通串口字符分开：鼠标负载进入 \texttt{uart\_mouse} 解析，结果写入 CPU 可读的鼠标寄存器，同时向中断控制器发出鼠标挂起位；其余字节仍按原来的键盘输入通路进入键盘 FIFO。
+
+CPU 运行 C 语言 GPU 查看器。软件通过中断服务程序收集鼠标位移，在每个显示帧开始时读取累计位移，把它换算为偏航角和俯仰角，再生成 4×4 模型视图投影矩阵和物体空间光方向，通过 \addr{0x00E0\_0000} 端口向 GPU 发送清屏、矩阵、光照、绘制和翻页命令。GPU 在 100MHz 时钟域消费命令，把兔子模型渲染到后台帧缓冲；随后 \texttt{PRESENT} 等待下一个 VGA 场同步上升沿交换前后台页，新前台页由像素时钟域扫描输出，经 2 倍最近邻放大后与字符层叠加显示在 640×480 显示器上。
+
+系统同时保留了字符终端、PS/2 键盘、串口控制台、硬件加载器、2D 图形层、扫雷、音频和打砖块等功能。这些功能与本次报告的主线距离较远，放在附录 1 说明；GPU 渲染涉及的坐标变换、裁剪、插值、光照、纹理和雾的数学公式统一放在附录 2，正文只描述结构、接口和工作流程。
+
+\placeholderfig{}{系统总体结构框图：串口鼠标、CPU、GPU 双缓冲与 VGA 扫描通路}{fig:system}
+
+\subsection{串口鼠标输入通路}
+
+\subsubsection{鼠标报文协议}
+
+开发板上的 USB HID 接口同一时间只能连接一个 HID 设备，接鼠标时无法再使用 USB 键盘。本设计把鼠标接在 PC 上，用主机脚本把相对位移转换成串口字节流。报文固定为六字节：
+
+\begin{table}[htbp]
+  \centering
+  \caption{串口鼠标报文格式}
+  \label{tab:mouse-packet}
+  \begin{tabular}{ccl}
+    \toprule
+    字节 & 内容 & 说明 \\
+    \midrule
+    \texttt{1B 5B 4D} & 包头 & 即 ASCII 的 \texttt{ESC [ M} \\
+    \texttt{btn} & 按键状态 & bit0 左键，bit1 右键，bit2 中键 \\
+    \texttt{dx} & 水平位移 & 8 位补码，向右为正 \\
+    \texttt{dy} & 垂直位移 & 8 位补码，向下为正 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+主机脚本在 Linux 上读取 \texttt{/dev/input/mice}，在 Windows 上轮询系统光标位置，统一转换成相对位移。脚本把 8 位增量限制在 $[-128,127]$，并做 2ms 合并发送，避免 60Hz 交互出现一批一批的位移；按键状态变化时立即发送一个报文，即使增量为零也照常发送。脚本提供 \texttt{--dry-run} 和 \texttt{--selftest}，后者不需要真实串口和鼠标设备即可检查打包、限幅和坐标翻转。
+
+\subsubsection{硬件解析与隔离}
+
+串口接收模块 \texttt{uart\_rx} 在 25MHz 时钟下工作。115200 波特率对应每位 $25\,\mathrm{MHz}/115200\approx 217.01$ 个时钟，取整数 217，一帧十位的累计误差小于千分之一位。起始位被检测到后，接收状态机每位在 104、108、112 三个采样点取值并做多数表决，以滤除线上的窄毛刺；起始位表决为 1 或停止位为 0 时置帧错误标志。
+
+\texttt{uart\_mouse} 监视接收字节流，识别包头 \texttt{1B 5B 4D} 后继续接收 \texttt{btn}、\texttt{dx}、\texttt{dy} 三个字节，并输出一个时钟周期的 \texttt{mouse\_event} 脉冲。解析期间，\texttt{uart\_mouse} 产生 \texttt{swallow} 信号，把这几个负载字节从键盘映射通路中屏蔽，因此鼠标报文不会出现在命令行里。包头本身在原来的终端序列解析中就是一个会被丢弃的 CSI 序列，普通方向键 \texttt{ESC [ A} 等不受影响。只要 CPU 没有被硬件加载器挂起，鼠标解析就持续工作，不依赖键盘通路是否打开。
+
+\subsubsection{鼠标寄存器与中断}
+
+鼠标事件在 \texttt{sys\_bus} 中整理成五个内存映射寄存器，地址从 \addr{0x0030\_0010} 到 \addr{0x0030\_0020}，见表~\ref{tab:mouse-reg}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{鼠标寄存器}
+  \label{tab:mouse-reg}
+  \begin{tabular}{lll}
+    \toprule
+    地址 & 名称 & 含义 \\
+    \midrule
+    \addr{0x0030\_0010} & \texttt{MOUSE\_DX} & 累计水平位移，有符号 16 位，饱和范围 $[-32768,32767]$ \\
+    \addr{0x0030\_0014} & \texttt{MOUSE\_DY} & 累计垂直位移，向下为正，同样饱和 \\
+    \addr{0x0030\_0018} & \texttt{MOUSE\_BTN} & 按键状态，bit0 左键，bit1 右键，bit2 中键 \\
+    \addr{0x0030\_001C} & \texttt{MOUSE\_ST} & bit0 有待处理事件 \\
+    \addr{0x0030\_0020} & \texttt{MOUSE\_ACK} & 写任意值清事件和累计位移，按键状态保持 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+第一个事件到来时，寄存器直接装入位移并置待处理位；待处理位尚未应答时又收到新事件，新的位移会累加到已有值并做 16 位饱和，按键状态更新为最新值。软件读走数据后向 \texttt{MOUSE\_ACK} 写一次，清掉位移和待处理位，按键寄存器保持不变，便于查看当前按键。若应答写与新鼠标事件恰好在同一拍出现，硬件保留新事件，不让应答覆盖刚刚到达的位移。
+
+鼠标待处理位同时接到中断控制器 \addr{0x00D0\_0000} 的 bit2。软件在陷阱服务程序中读取 \texttt{MOUSE\_DX}、\texttt{MOUSE\_DY} 和 \texttt{MOUSE\_BTN}，把结果累加到软件侧状态并应答硬件，主循环中的 \texttt{mouse\_read} 直接从软件状态取数据。这样命令行输入和鼠标事件可以同时存在，鼠标报文不会混入字符 FIFO，也不会因为主循环正在渲染一帧而丢掉快速移动。
+
+\placeholderfig{}{串口鼠标从 UART 到鼠标寄存器与中断挂起位的仿真波形}{fig:mouse-wave}
+
+\subsection{GPU 子系统结构与接口}
+
+\subsubsection{命令队列与寄存器}
+
+GPU 作为内存映射外设挂在 \addr{0x00E0\_0000}，CPU 侧只负责寄存器和异步命令队列写口，不在总线上搬运整帧像素。CPU 时钟为 25MHz，GPU 渲染时钟为 100MHz，命令经 16 项异步 FIFO 从 CPU 域传到 GPU 域。FIFO 的读写指针使用 Gray 码同步，空满判断各自在本域完成。
+
+GPU 的寄存器和命令格式见表~\ref{tab:gpu-reg} 和表~\ref{tab:gpu-cmd}。命令字的最高 8 位是 opcode，低 24 位保留；带参数的命令在 opcode 后连续写入若干参数。软件在 \texttt{gpu.c} 中把命令封装成 \texttt{gpu\_push} 调用，并对 \texttt{GPU\_STATUS} 和 \texttt{GPU\_FENCE} 做必要等待。
+
+\begin{table}[htbp]
+  \centering
+  \caption{GPU 寄存器}
+  \label{tab:gpu-reg}
+  \small
+  \begin{tabular}{lll}
+    \toprule
+    地址 & 名称 & 作用 \\
+    \midrule
+    \addr{0x00E0\_0000} & \texttt{GPU\_CMD} & 写命令字或命令参数，送入 16 项异步 FIFO \\
+    \addr{0x00E0\_0004} & \texttt{GPU\_STATUS} & bit0 FIFO 满，bit1 忙碌，bit2 帧结束，bit3 阴影 \\
+    \addr{0x00E0\_0008} & \texttt{GPU\_FENCE} & 写目标帧号，读回表示该帧号已经执行完成 \\
+    \addr{0x00E0\_000C} & \texttt{GPU\_STATS\_IDX} & 写统计项编号 \\
+    \addr{0x00E0\_0010} & \texttt{GPU\_STATS\_DAT} & 读所选统计值 \\
+    \addr{0x00E0\_0014} & \texttt{GPU\_VSYNC} & 场同步计数，每场递增 \\
+    \addr{0x00E0\_0018} & \texttt{GPU\_FRAME\_CYC} & 上一帧 GPU 忙碌的 100MHz 周期数 \\
+    \addr{0x00E0\_001C} & \texttt{GPU\_CTRL} & bit0 显示使能 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+  \centering
+  \caption{GPU 命令集}
+  \label{tab:gpu-cmd}
+  \small
+  \begin{tabular}{clp{8.5cm}}
+    \toprule
+    opcode & 名称 & 参数与作用 \\
+    \midrule
+    \texttt{0x01} & \texttt{CLEAR} & 一个 RGB565 颜色字；把后台页填成截断后的 RGB444，同时清深度缓冲 \\
+    \texttt{0x02} & \texttt{TRI} & 三个屏幕空间顶点坐标和颜色；用于 M1 演示和回归测试，不做深度测试 \\
+    \texttt{0x03} & \texttt{PRESENT} & 无参数；锁存统计，在下一个场同步上升沿交换前后台页，翻页完成后才继续执行后续命令 \\
+    \texttt{0x04} & \texttt{FENCE} & 一个帧号；命令完成时更新 \texttt{GPU\_FENCE} 读值 \\
+    \texttt{0x05} & \texttt{MATRIX} & 16 个 32 位行主序 4×4 Q16.16 矩阵 \\
+    \texttt{0x06} & \texttt{LIGHT} & 光方向三个 Q8.8 分量和 6 位环境光 \\
+    \texttt{0x07} & \texttt{DRAW} & 三角形数量和 RGB565 基色；从索引 ROM 依次取出前若干个三角形 \\
+    \texttt{0x08} & \texttt{DEPTH} & 深度映射的 scale 和 bias 两个 16 位参数 \\
+    \texttt{0x09} & \texttt{TEX} & bit0 打开或关闭纹理采样 \\
+    \texttt{0x0A} & \texttt{FOG} & near 深度、far 深度和 RGB565 雾颜色；接收参数时计算雾斜率 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{几何、纹理与帧缓冲存储}
+
+兔子模型由 Stanford Bunny 的 8171 顶点、16301 面 PLY 文件处理得到。\texttt{tools/obj2scene.py} 先把模型最长边归一化到 1000 单位，再做网格减面和拓扑修复，得到 975 个顶点、1904 个三角形的闭合流形网格；随后生成圆柱投影 UV，在切线处把 U 展开成 17 位连续坐标，并复制 20 个跨接缝顶点，最终得到 995 个顶点。每个顶点占 16 字节，保存位置、纹理坐标、接缝标志和累加相邻面法线得到的平滑法线；每个三角形占 16 字节，保存三个顶点索引和预计算的面法线。顶点 ROM 和三角形 ROM 在综合时分别由 \texttt{bunny\_vtx.hex} 与 \texttt{bunny\_tri.hex} 初始化。
+
+纹理图集由 \texttt{tools/make\_texture.py} 生成，是 256×256 的 RGB332 棋盘格，每格 16 纹素，存放在 \texttt{tex\_atlas.hex} 中。GPU 内部统一按 RGB565 进行颜色计算，写回后台页时截成与 VGA 输出等效的 RGB444。GPU 帧缓冲为 320×240 RGB444 双缓冲，每页 76800 个像素，另有 320×240 的 8 位深度缓冲。显示时由像素时钟域按 2 倍最近邻放大到 640×480，字符层的白色字模像素叠加在最上层。
+
+帧缓冲和深度缓冲都存在 Block RAM 中。为满足容量和写口约束，GPU 帧缓冲的高 9 位按 4096 像素一段分成 19 段，每页每段占一个 \texttt{RAMB36E1}，两页共 38 个；其余 3 个蓝位用三个 1 位存储体，低段两页合并、高段两页合并，共占 15 个，使双缓冲帧缓冲合计使用 53 个 \texttt{RAMB36E1}。深度缓冲按奇偶像素拆成两个 8 位存储体，每个存储体再按深度拆成两段，以适配 7 系列 Block RAM 的深度。每个存储体使用独立的写 always 块，读口无条件寄存后再按页面和地址段选通，避免综合器把带条件读写的存储体推断成分布式 RAM。
+
+\placeholderfig{}{GPU 固定渲染管线与存储体划分框图}{fig:gpu-pipeline}
+
+\subsection{GPU 渲染管线}
+
+GPU 的处理流程可以分为命令解析、顶点处理、图元装配与裁剪、三角形 setup、光栅化、片元处理和扫描输出几个阶段。正文从数据流角度描述各阶段，涉及的矩阵、透视除法、边函数、透视校正、光照和雾的公式见附录 2。
+
+\subsubsection{顶点变换与近平面裁剪}
+
+\texttt{gpu\_xform} 负责顶点矩阵变换和投影。矩阵模式用 4 个 32×18 乘法器并行计算 4 行，每个顶点用 4 拍乘加完成 4×4 Q16.16 矩阵乘法，输出裁剪空间坐标 $X,Y,Z,W$；矩阵乘法结果先做 32 位饱和。投影模式把裁剪坐标送入 48 拍无符号除法器求 $1/W$ 的定点近似，再计算屏幕坐标和 8 位深度。屏幕坐标 $x_s$、$y_s$ 由透视除法后的坐标映射到 320×240 范围，并用 18 位有符号数保留屏幕外坐标，供后面的包围盒裁剪使用。
+
+\texttt{gpu\_core} 在 $W\ge 4096$ 上做近平面判断，这里的 4096 是 Q16.16 定点数，相当于实际深度 $1/16$。三个顶点都在近平面内时直接进入投影；三个顶点都在外时跳过整个三角形；一或两个顶点在内时使用 Sutherland--Hodgman 方法在两条跨越近平面的边上求交点，得到一个三角形或一个四边形。四边形按扇形拆成两个三角形后再分别投影和光栅化。交点插值使用 48 位除法器求比例，再对裁剪坐标、纹理坐标和亮度逐分量线性插值，因此裁剪不会破坏纹理和光照属性。
+
+\subsubsection{背面剔除、setup 与光栅化}
+
+投影后的三角形在屏幕空间计算有向面积。面积不大于 0 的三角形作为背面剔除；对于不做背面剔除的屏幕空间三角形，如果绕向为负会交换两个顶点，使后续边函数统一按同一绕向判断。三角形 setup 计算屏幕包围盒，把包围盒限制在 320×240 范围内并裁剪掉完全在屏幕外的三角形。对于带光照或纹理的命令，setup 还要计算屏幕平面上的属性梯度；梯度计算使用两个 56 位除法器并行求 x 和 y 方向，把 $D$、$N_u$、$N_v$ 和亮度分子 $N_B$ 的插值系数准备好。
+
+光栅化逐个像素遍历包围盒，用三个边函数判断像素是否在三角形内部。边函数和属性值都采用增量更新：每向右移动一个像素加一次 x 方向增量，每换到下一行先回到行首再使用 y 方向增量，因此逐像素循环里只有加法，没有乘法和除法。每个候选像素先计算 8 位深度，再与深度缓冲中的旧值比较；只有通过深度测试的像素才进入片元处理。像素级有三个并行的 10 拍 24/16 除法器，分别把插值得到的 $N_u$、$N_v$ 和 $N_B$ 除以 $D$，恢复透视校正后的纹理坐标和亮度。
+
+\subsubsection{光照、纹理、雾与片元写回}
+
+顶点光照在取顶点时完成。硬件把顶点法线和软件每帧转到物体空间的光方向做点积，加上环境光后得到 0 到 32 的亮度；顶点法线为零时退回使用三角形描述中的面法线。投影后每个顶点保存用于透视校正的属性和亮度。片元阶段，实心像素直接用插值恢复的亮度缩放基色，纹理像素用透视校正后的纹理坐标在当前 256×256 RGB332 图集中做最近邻采样，再按透视校正亮度缩放。纹理或基色完成亮度缩放后，再根据 8 位深度和雾参数在 near 到 far 之间线性混合到雾颜色。
+
+为了在 100MHz 下满足时序，管线把长组合路径拆成多个状态。深度计算与深度测试拆成 \texttt{S\_FRAG\_DEPTH} 和 \texttt{S\_FRAG\_Z}；实心像素在 \texttt{S\_FRAG\_SOLID}、\texttt{S\_FRAG\_SOLID2}、\texttt{S\_FRAG\_SOLID3} 中分级完成亮色、雾量和写回；纹理像素在 \texttt{S\_FRAG\_TEX} 和 \texttt{S\_FRAG\_TEX2} 中完成亮色和雾混合。裁剪插值拆成差值、乘法移位、加法饱和三级，属性梯度和属性初值也各拆成若干拍。命令 FIFO 读口改为预取寄存器，空标志同步寄存，避免空标志握手进入关键路径。
+
+\subsubsection{双缓冲与场同步翻页}
+
+GPU 帧缓冲分为前后两页。CPU 发送的 \texttt{CLEAR}、\texttt{DRAW} 等命令只修改后台页；\texttt{PRESENT} 在下一个 VGA 场同步上升沿交换前后台页，并把新的前台页同步回 100MHz 渲染时钟域。\texttt{PRESENT} 会等待翻页完成才结束，因此程序随后发出的 \texttt{FENCE} 以及下一帧的命令一定在交换完成后执行，下一帧不会写到正在显示的前台页上。渲染一帧约 11.9ms，VGA 扫描一帧约 16.7ms，双缓冲使渲染和扫描并行进行，画面不会出现单缓冲常见的撕裂。
+
+\placeholderfig{}{双缓冲帧缓冲、PRESENT 翻页与 VGA 扫描的时序关系}{fig:double-buffer}
+
+\subsection{软件驱动与鼠标交互}
+
+GPU 驱动在 \texttt{sw/gpu.c} 与 \texttt{sw/gpu.h}。\texttt{gpu\_enable} 打开显示使能，\texttt{gpu\_disable} 关闭显示并恢复字符终端。查看器启动时先清空字符显存并隐藏光标，然后发送清屏、\texttt{DEPTH 784 -391}、\texttt{TEX 1} 和 \texttt{FOG 120 20 bg}。每个显示帧执行以下步骤：
+
+\begin{enumerate}
+  \item 读取一次 \texttt{mouse\_read}。有鼠标事件时把水平位移加到偏航角、把垂直位移从俯仰角中减去，并把俯仰角限制在合法范围内；连续 2 秒没有鼠标事件时让偏航角按固定增量缓慢自动旋转。
+  \item 根据当前偏航角和俯仰角计算旋转矩阵，与模型缩放矩阵、相机平移矩阵和投影矩阵相乘，得到 Q16.16 硬件矩阵；同时把世界空间光方向旋转到物体空间，连同环境光一起发送给 GPU。
+  \item 依次发送 \texttt{CLEAR}、\texttt{MATRIX}、\texttt{LIGHT}、\texttt{DRAW} 和 \texttt{PRESENT}，再写入 \texttt{FENCE} 并等待该帧号完成。\texttt{PRESENT} 本身已经等到下一个场同步，所以帧率自然锁定在 60fps。
+  \item 有按键时退出循环，打印运行秒数、帧率、GPU 忙碌周期、三角形数、像素数和 FIFO 丢失计数，再关闭 GPU 回到终端。
+\end{enumerate}
+
+\texttt{gpu} 命令进入纹理兔子查看器，\texttt{gpu demo} 保留 M1 的三个屏幕空间旋转三角形演示，\texttt{gpu off} 关闭 GPU 显示。终端中的 \texttt{mouse} 命令用于单独检查鼠标通路，打印最近一次事件的位移和按键；没有事件时输出 \texttt{mouse: no event}。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}{0.48\linewidth}
+    \begin{lstlisting}[language=C,numbers=none,frame=single]
+void gpu_push(u32 w);
+void gpu_matrix(const int *m);
+void gpu_draw(u16 count, u16 color);
+void gpu_present(void);
+void gpu_fence(u32 id);
+  \end{lstlisting}
+  \end{minipage}
+  \hfill
+  \begin{minipage}{0.48\linewidth}
+    \begin{lstlisting}[language=C,numbers=none,frame=single]
+if (mouse_read(&dx, &dy, &btn)) {
+    yaw = (yaw + dx * 96) & 0xffff;
+    pitch -= dy * 96;
+    idle = 0;
+}
+  \end{lstlisting}
+  \end{minipage}
+  \caption{GPU 驱动接口与鼠标旋转处理的核心调用}
+  \label{fig:gpu-code}
+\end{figure}
+
+\section{实验设备}
+
+\begin{itemize}
+  \item 电脑一台，安装 Xilinx Vivado 2022.1。
+  \item Digilent Nexys A7-100T 开发板一块，FPGA 为 Xilinx Artix-7 \texttt{XC7A100T-1CSG324C}。
+  \item USB 下载线一根。
+  \item VGA 显示器一台。
+  \item USB 鼠标一个，接在电脑上，由 \texttt{serial\_mouse.py} 转成串口报文。
+  \item USB 转串口连接，使用开发板 J6 的 FT2232 串口通道，参数为 115200 8N1。
+\end{itemize}
+
+\section{实验步骤}
+
+\subsection{硬件设计}
+
+工程源码位于 \texttt{lab12/exp1\_system/}。与主线关系最密切的 RTL 文件及数据文件见表~\ref{tab:files-main}；完整构建清单和其他模块见附录 1。
+
+\begin{table}[htbp]
+  \centering
+  \caption{主线相关的硬件文件}
+  \label{tab:files-main}
+  \small
+  \begin{tabular}{lp{9.6cm}}
+    \toprule
+    文件 & 作用 \\
+    \midrule
+    \texttt{sys\_top.v} & 顶层连线、复位和时钟分频，内含指令存储器、毫秒定时器和数码管扫描 \\
+    \texttt{rv32ip.v} & RV32IM 五段流水线 CPU，包含 M 扩展、CSR、异常和外部中断 \\
+    \texttt{sys\_bus.v} & 数据存储器、总线译码、键盘 FIFO、字符显存写选通、外设寄存器、PIC 和鼠标寄存器 \\
+    \texttt{sys\_serial.v} & 115200 串口收发、字节到键盘控制码映射、\texttt{uart\_mouse} 鼠标包解析和硬件加载器 \\
+    \texttt{sys\_gpu.v} & GPU 顶层、异步命令 FIFO、顶点变换、裁剪、光栅、片元、双缓冲帧缓冲、深度缓冲和扫描输出 \\
+    \texttt{sys\_video.v} & 640×480 VGA 时序、字符显存与字模、图形层和 GPU 扫描像素合成 \\
+    \texttt{main.hex}、\texttt{main\_d.hex} & 指令存储器和数据存储器初始化文件 \\
+    \texttt{bunny\_vtx.hex}、\texttt{bunny\_tri.hex} & 兔子顶点和三角形索引数据 \\
+    \texttt{tex\_atlas.hex} & 256×256 RGB332 纹理图集 \\
+    \texttt{sys\_top.xdc} & 引脚约束，全部从仓库根目录 \texttt{ref.xdc} 复制 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{顶层连接与时钟}
+
+顶层模块 \texttt{sys\_top} 把 100MHz 板载时钟分别分频为 25MHz CPU 时钟、25MHz 像素时钟和 100MHz GPU 渲染时钟。CPU 的指令接口接 64KB 指令 BRAM，数据接口接 \texttt{sys\_bus}；串口接收引脚 \texttt{UART\_TXD\_IN} 进入 \texttt{sys\_serial}，发送引脚 \texttt{UART\_RXD\_OUT} 输出串口数据。VGA 的 RGB444、行场同步由 \texttt{sys\_video} 产生，GPU 显示使能时由 GPU 扫描通路接管画面，字符层仍以白色叠加。
+
+约束文件为 CPU 时钟和像素时钟建立生成时钟，其余引脚包括 J6 的 C4、D4、D3、E5 和 VGA 引脚全部按 \texttt{ref.xdc} 配置，没有猜测或改动引脚。串口参数固定为 115200 8N1，无流控，\texttt{UART\_CTS} 未使用，\texttt{UART\_RTS} 恒为 1。
+
+\subsubsection{串口鼠标硬件}
+
+在 \texttt{sys\_serial.v} 中例化 \texttt{uart\_rx}、\texttt{uart\_tx}、\texttt{uart\_mouse}、\texttt{uart\_keymap} 和 \texttt{uart\_loader}。\texttt{uart\_mouse} 的 \texttt{enable} 接 \texttt{\string~cpu\_hold}，加载器接管 CPU 时暂停鼠标解析；\texttt{mouse\_swallow} 从 \texttt{uart\_keymap} 的 \texttt{rx\_valid} 中扣除鼠标负载字节。六个字节的接收状态机把包头与负载分开，输出 3 位按键和两个 9 位有符号增量。
+
+在 \texttt{sys\_bus.v} 中把鼠标事件并入寄存器组。寄存器地址用整字地址精确比较，写 \texttt{MOUSE\_ACK} 时如果同一拍也有 \texttt{mouse\_event}，优先保留新事件；累计位移使用 17 位加法和 16 位饱和函数，避免快速移动时溢出回绕。鼠标待处理位作为 PIC 的电平中断源，软件应答硬件寄存器后自然清除。
+
+\subsubsection{GPU 硬件}
+
+\texttt{sys\_gpu.v} 内部按功能拆分模块。\texttt{gpu\_cmd\_fifo} 是 16 项异步命令 FIFO；\texttt{gpu\_xform} 完成矩阵乘法和投影；\texttt{gpu\_udiv48}、\texttt{gpu\_udiv56} 和 \texttt{gpu\_udiv\_pix} 分别服务裁剪、属性梯度和像素透视校正；\texttt{gpu\_zbuf} 保存 8 位深度；\texttt{gpu\_fb} 和 \texttt{gpu\_fb\_chunk9} 保存 RGB444 双缓冲帧缓冲。模块之间使用统一的状态机串联，命令参数先写入参数寄存器，再进入对应的执行路径。
+
+GPU 帧缓冲和深度缓冲的存储体按字节位或奇偶像素拆分，每个存储体的写口单独放在一个 always 块中，读口无条件寄存一拍后再选通。这样既支持逐像素写入和扫描输出，又能让 Vivado 正确推断 Block RAM，避免字节写使能导致存储体副本膨胀。
+
+\subsection{软件与模型数据}
+
+软件位于 \texttt{exp1\_system/sw/}，用 C 语言编写，不链接 C 库，自己实现字符输出、输入解析、中断层和 GPU 驱动。编译使用 \texttt{-march=rv32im -mabi=ilp32 -mno-relax -O2}，链接脚本把 \texttt{.text} 放在 \addr{0x0000\_0000}，把 \texttt{.rodata}、\texttt{.data} 和 \texttt{.bss} 放在 \addr{0x0010\_0000}，栈顶为 \addr{0x0010\_FFFC}。环境 A 可以用 \texttt{riscv32:12} 镜像构建，环境 B 没有 RISC-V GCC 时使用 clang 的 riscv32 目标和 lld 链接，再用 \texttt{tools/elf2hex.py} 生成 \texttt{main.hex} 和 \texttt{main\_d.hex}。构建命令如下：
+
+\begin{lstlisting}[language=bash,numbers=none]
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD":/work -w /work/sw riscv32:12 \
+  bash -lc 'make RISCV_PREFIX=riscv64-linux-gnu-'
+\end{lstlisting}
+
+主机脚本 \texttt{tools/serial\_mouse.py} 依赖 \texttt{pyserial}。Linux 串口通常是 \texttt{/dev/ttyUSB1}，Windows 是设备管理器中的第二个 COM 口，本项目上板时使用 COM6。运行方式为：
+
+\begin{lstlisting}[language=bash,numbers=none]
+python3 tools/serial_mouse.py --port /dev/ttyUSB1
+python3 tools/serial_mouse.py --selftest
+\end{lstlisting}
+
+Windows 的 COM 口是独占的，运行鼠标脚本前需要先关闭占用该串口的终端程序，画面从 VGA 观察。退出 GPU 查看器后关闭鼠标脚本，串口终端可以重新打开。
+
+模型数据由 \texttt{tools/obj2scene.py} 生成，纹理由 \texttt{tools/make\_texture.py} 生成。更换模型或纹理时重新运行脚本，把生成的 hex 文件加入 Vivado 工程或放到工程目录，并更新综合参数中的文件路径。
+
+\subsection{功能仿真}
+
+每个需要验证的模块都配有自检 testbench，放在 \texttt{exp1\_system/tests/} 下，只选有代表性的用例，不穷举；每个不匹配都打印具体位置，结尾输出 \texttt{TEST PASSED} 或 \texttt{TEST FAILED}。与主线直接相关的 testbench 见表~\ref{tab:tb-main}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{主线相关的自检 testbench}
+  \label{tab:tb-main}
+  \small
+  \begin{tabular}{llp{7.7cm}}
+    \toprule
+    文件 & 层次 & 主要用例 \\
+    \midrule
+    \texttt{uart\_tb.v} & 模块级 & 115200 位宽和帧格式、发送 FIFO、帧错误、鼠标六字节包不进入键盘 FIFO、鼠标按键和增量解析 \\
+    \texttt{sys\_mmio\_tb.v} & 外设级 & 鼠标寄存器累计、饱和、应答后按键保持、PIC 鼠标挂起位，以及 GPU 寄存器的基本读写 \\
+    \texttt{gpu\_tb.v} & 模块级 & 异步命令 FIFO、清屏、屏幕空间三角形、负坐标裁剪、统计、fence、场同步翻页和 RGB444 扫描输出 \\
+    \texttt{gpu3d\_tb.v} & 模块级 & 小模型的矩阵变换、透视、背面剔除、深度测试、深度清除和光照 \\
+    \texttt{gpu\_clip\_tb.v} & 模块级 & 近平面裁剪，两个顶点在内裁成四边形并拆成两个三角形，全在外时跳过 \\
+    \texttt{gpu\_clip1\_tb.v} & 模块级 & 近平面裁剪，单个顶点在内时裁成一个三角形 \\
+    \texttt{gpu\_bunny\_tb.v} & 模块级 & 与驱动相同的初始视角和场景参数渲染整帧兔子，检查三角形数、像素数和代表像素 \\
+    \texttt{gpu\_seam\_tb.v} & 模块级 & 正对圆柱 UV 原接缝的视角渲染整帧，检查中央竖带没有压缩纹理条纹 \\
+    \texttt{gpu\_bright\_tb.v} & 模块级 & 大深度差三角形的亮度透视校正，检查像素结果不等于屏幕线性插值值 \\
+    \texttt{sys\_game\_tb.v} & 全系统 & 串口鼠标包经中断进入软件、\texttt{mouse} 命令输出、定时器中断和图形游戏主循环 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\texttt{gpu\_bunny\_tb}、\texttt{gpu\_seam\_tb} 和 \texttt{gpu\_bright\_tb} 都用与 \texttt{gpu.c} 相同的初始视角、矩阵、光照、深度、纹理和雾参数构造场景，先设置为顶层仿真，再在 Vivado 行为仿真中运行。GPU 的单元 testbench 只例化 \texttt{sys\_gpu}，不经过 CPU 和串口，便于定位管线问题；\texttt{sys\_game\_tb} 则例化完整系统，装入真实 C 程序，从串口激励鼠标报文并检查软件输出。
+
+\subsection{上板步骤}
+
+\begin{enumerate}
+  \item 新建 Vivado 工程，器件选择 \texttt{xc7a100tcsg324-1}。
+  \item 加入 \texttt{sys\_top.v}、\texttt{rv32ip.v}、\texttt{sys\_bus.v}、\texttt{sys\_video.v}、\texttt{sys\_gpu.v}、\texttt{sys\_keyboard.v}、\texttt{sys\_serial.v}、\texttt{sys\_audio.v}，以及 \texttt{main.hex}、\texttt{main\_d.hex}、\texttt{vga\_font.txt}、\texttt{sine256.hex}、\texttt{bunny\_vtx.hex}、\texttt{bunny\_tri.hex}、\texttt{tex\_atlas.hex} 和 \texttt{sys\_top.xdc}，顶层设为 \texttt{sys\_top}。
+  \item 在合成设置中把七个 \texttt{\$readmemh} 文件参数填成工程目录下的绝对路径，避免 Vivado 按运行目录找不到初始化文件。
+  \item 依次运行综合、实现和生成比特流。重点检查时序摘要中的 WNS、TNS、WHS，以及资源报告中的 LUT、LUT as Memory、Block RAM Tile 和 DSP。
+  \item 用 Hardware Manager 下载比特流，按 \texttt{CPU\_RESETN} 复位。接好 VGA 显示器，打开串口终端，确认提示符和终端输出正常。
+  \item 在 PC 上运行 \texttt{serial\_mouse.py}，先输入 \texttt{mouse} 检查鼠标报文，再输入 \texttt{gpu} 进入兔子查看器。移动鼠标观察兔子旋转，等待 2 秒观察自动旋转，按任意键退出并记录帧率与统计信息。
+\end{enumerate}
+
+\section{实验结果}
+
+\subsection{仿真结果}
+
+主机工具 \texttt{serial\_mouse.py --selftest} 覆盖单次移动、按键、上下限幅、事件合并、按键变化立即发送、缩放、垂直翻转和空事件等用例，输出 \texttt{SELFTEST PASSED}。
+
+主线相关 testbench 均通过，脚本和文本输出为 \texttt{TEST PASSED}。关键结果如下：
+
+\begin{itemize}
+  \item \texttt{uart\_tb} 检查串口位宽和帧格式、发送 FIFO 满与清空、帧错误和背靠背字节；鼠标用例发送 \texttt{1B 5B 4D 01 05 FB} 后得到按键 1、\texttt{dx=5}、\texttt{dy=-5}，第二次发送得到按键 2、\texttt{dx=3}、\texttt{dy=-2}，并确认鼠标负载没有进入键盘 FIFO。
+  \item \texttt{sys\_mmio\_tb} 检查鼠标寄存器：第一次写入后各寄存器正确；未应答时连续事件会累加位移并更新按键；大位移饱和到 $\pm32767$；应答后位移和待处理位清零、按键保持；PIC 的鼠标挂起位随待处理位变化。显存、起始行、光标、数据存储器位宽、键盘映射、Ctrl 组合键、定时器和串口寄存器也全部通过。
+  \item \texttt{gpu\_tb} 检查异步命令 FIFO、清屏、屏幕空间三角形、屏幕外负坐标裁剪、统计计数、fence、场同步翻页和 RGB444 扫描输出，结果全部匹配。
+  \item \texttt{gpu3d\_tb} 用 6 顶点小模型验证近处三角形先写、远处三角形后写时深度测试保留近处颜色；反向绕向三角形被背面剔除且统计不变；环境光能把基色撑满；重新清屏后深度缓冲也随之清零；\texttt{PRESENT} 等到场同步后才返回。
+  \item \texttt{gpu\_clip\_tb} 中两个顶点在近平面内、一个在外的三角形被裁成覆盖屏幕下半部分的四边形并拆成两个三角形；三个顶点都在外的三角形被完全跳过。\texttt{gpu\_clip1\_tb} 中单顶点在内的三角形裁成一个小三角形，固定像素检查通过。
+  \item \texttt{gpu\_bunny\_tb} 用与驱动相同的初始视角渲染整帧纹理兔子，统计为 761 个正面三角形和 21764 个像素，三角形数、像素数和背景、身体、受光面、雾化部位的代表像素均通过检查。该场景 GPU 忙碌 1190652 个 100MHz 周期，约 11.9ms，仍在 60fps 的 16.7ms 帧预算内。
+  \item \texttt{gpu\_seam\_tb} 在正对圆柱 UV 原接缝的视角渲染整帧，统计为 723 个正面三角形和 24978 个像素，中央竖带的棋盘格连续，没有压缩纹理条纹。
+  \item \texttt{gpu\_bright\_tb} 用深度为 4、8、6，顶点亮度为 31、8、16 的三角形检查像素 (160,100) 的透视校正亮度为 21，而按屏幕空间线性插值会得到 18，确认亮度同样进行了像素级透视校正。
+  \item \texttt{sys\_game\_tb} 先发送鼠标报文 \texttt{1B 5B 4D 01 05 FB}，软件输出 \texttt{mouse: dx=5 dy=-5 btn=1}，命令行没有出现鼠标负载字符；随后定时器中断计数从 4 走到 7，图形游戏主循环中挡板按方向键和鼠标位移移动，空格发球后球向上运动，退出后图形模式关闭、终端提示符恢复。
+\end{itemize}
+
+锁屏或滚屏后的光标、终端编辑、扫雷串口镜像等其他系统级仿真结果记录在附录 1。
+
+\subsection{Vivado 约束、资源与时序}
+
+最终 M3 完整构建使用 Vivado 2022.1，目标器件 \texttt{xc7a100tcsg324-1}。布局采用 \texttt{ExtraTimingOpt}，布线采用 \texttt{Explore}，布局后和布线后各运行一次 \texttt{phys\_opt\_design}。资源与时序结果见表~\ref{tab:resource}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{最终构建的资源与时序结果}
+  \label{tab:resource}
+  \begin{tabular}{llp{6.2cm}}
+    \toprule
+    项目 & 结果 & 占比或说明 \\
+    \midrule
+    LUT & 28139 / 63400 & 44.38\% \\
+    LUT as Memory & 12980 / 19000 & 68.32\% \\
+    寄存器 & 10350 / 126800 & 8.16\% \\
+    Block RAM Tile & 131.5 / 135 & 97.41\%，其中 RAMB36E1 131 个、RAMB18E1 1 个 \\
+    DSP & 54 / 240 & 22.08\% \\
+    DRC & 0 Errors，140 Warnings & 主要为 DSP 流水和时钟布线建议 \\
+    WNS & $+0.172$ ns & TNS 为 0 \\
+    WHS & $+0.053$ ns & 保持时间满足 \\
+    比特流 & 生成成功 & 可在 Nexys A7-100T 上运行 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+M2 阶段完整构建的 WNS 为 $-0.046$ ns、TNS 为 $-0.208$ ns，有 9 个失败端点；通过拆分钟色、边函数和屏幕坐标流水，并把图形、GPU 和深度存储拆成独立存储体，M3 最终把时序收敛到正余量。Block RAM 占用从 M2 的 132.5 Tile 降到最终 131.5 Tile，是在增加纹理、双缓冲和裁剪逻辑后通过存储体分段实现的。
+
+\subsection{上板结果}
+
+2026 年 12 月 12 日完成 M1 上板：执行 \texttt{gpu} 后显示深蓝背景上的红、绿、蓝三个旋转三角形，5 秒内统计到 299 帧，帧率约 59fps，三角形数为 3，像素数为 25737；退出后清屏回到字符终端。
+
+2026 年 12 月 15 日完成 M2 上板：\texttt{gpu} 显示旋转兔子，串口鼠标和自动旋转正常，任意键退出并打印统计，退出后终端恢复。此时兔子使用平面光照，边缘可见锯齿，旋转有轻微抖动，原因是 320×240 内部渲染经 2 倍最近邻放大、二值像素覆盖以及整数屏幕坐标舍入。
+
+2026 年 12 月 17 日完成 M3 上板：\texttt{gpu} 显示带棕黄色棋盘格纹理的平滑光照兔子，表面明暗透视过渡自然，远处边缘向深蓝背景雾化；鼠标旋转和自动旋转连续，双缓冲画面无撕裂。极端视角下原先的竖条纹理不再出现，耳朵越出屏幕上边界时近平面裁剪正常，亮度透视校正的明暗过渡自然。
+
+\begin{table}[htbp]
+  \centering
+  \caption{主线功能上板观察结果}
+  \label{tab:board-main}
+  \small
+  \begin{tabular}{p{4.4cm}p{9.4cm}}
+    \toprule
+    项目 & 观察结果 \\
+    \midrule
+    串口鼠标通路 & 运行 \texttt{serial\_mouse.py} 后移动鼠标，\texttt{mouse} 打印的 \texttt{dx}、\texttt{dy} 和按键方向与操作一致，鼠标报文不出现在命令行 \\
+    鼠标旋转视线 & 在 \texttt{gpu} 查看器中移动鼠标，兔子偏航和俯仰连续变化；停止操作约 2 秒后自动缓慢旋转 \\
+    纹理与光照 & 兔子表面为棕黄色棋盘格纹理，表面有基于顶点法线的平滑明暗，倍率正确，没有压缩纹理条纹 \\
+    近平面裁剪 & 耳朵或身体部分移出屏幕上边界或靠近相机时，裁剪后画面闭合，没有缺块或拉伸 \\
+    深度与雾 & 前后表面遮挡正确，远处身体和耳朵向深蓝背景平滑雾化 \\
+    双缓冲 & 旋转画面连续，没有前后页交替造成的撕裂 \\
+    帧率与统计 & 每帧由 \texttt{PRESENT} 与场同步锁定在约 60fps，退出时打印三角形数、像素数和 GPU 忙碌周期，FIFO 丢失计数为 0 \\
+    退出恢复 & 任意键退出后 GPU 显示关闭，字符终端提示符和后续命令正常 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\placeholderfig{}{上板运行纹理兔子查看器的 VGA 画面截图}{fig:board-gpu}
+
+\placeholderfig{}{串口鼠标旋转兔子时的 VGA 画面与终端统计截图}{fig:board-mouse}
+
+\section{思考题}
+
+\paragraph{1. 如果要实现单步执行，如何通过 \texttt{cpuhalt} 控制 CPU 只执行一个周期就停止等待？}
+用 \texttt{cpuhalt} 和 CPU 时钟做组合，得到门控时钟 $\mathrm{cpu\_clk}=\mathrm{clk}\land\neg\mathrm{cpuhalt}$。CPU 停止时时钟被拉低，PC 和段寄存器保持不变；调试器把 \texttt{cpuhalt} 置 0 并给出一个完整时钟周期，CPU 就前进一个周期，再置 1 又停住。实现时门控时钟最好用 BUFGCE 生成，避免组合毛刺；\texttt{cpuhalt} 只能在时钟低电平期间改变，否则会切出窄脉冲，使部分段寄存器更新、部分不更新。
+
+\paragraph{2. 如果把 CPU 的指令地址送给 UART 调试模块，是否可以实现断点？}
+可以。把 PC 送到 UART 调试器，调试器比较 PC 是否等于断点地址，相等时把 \texttt{cpuhalt} 拉高。为了不打断流水线，比较和停机要在一个完整周期内完成，停机后再把 PC 和寄存器内容通过串口发出去。真正的断点还需要能恢复执行，所以停机时要保存好 PC 和段寄存器，恢复时直接放开时钟。
+
+\paragraph{3. 如何查看指令和数据存储器中给定地址的内容？}
+存储器本身是 BRAM，CPU 访问端口被占用，需要另开一个读端口给调试器。串口调试器收到 \texttt{i} 或 \texttt{d} 命令后解析地址，把地址送到存储器的一个只读端口，等一个时钟周期后读出数据，再按字节转成十六进制字符逐个发送。数据存储器已经有单独的读端口，指令存储器需要额外加一个读端口，或者复用 CPU 空闲时的取指端口。
+
+\paragraph{4. 如何查看 CPU 中寄存器内容，需要对 CPU 和 UART 调试器做哪些改造？}
+寄存器堆内部是 32 个 32 位寄存器，只连了 CPU 自己的读写端口。要给调试器看，最省事的做法是在 CPU 顶层增加一组调试读端口，把寄存器编号和读数据引出来，调试器按编号逐个读出。另外需要一条暂停 CPU 的信号，因为运行中的寄存器值每个周期都在变，必须停机后再读。改造涉及 CPU 的寄存器堆模块和顶层端口，调试器只需要增加对寄存器编号的解析和输出。
+
+\paragraph{5. 在 Linux 下，是否可以用 Makefile 脚本直接串口加载代码？}
+可以。\texttt{objcopy} 生成的 \texttt{.hex} 是文本格式，Makefile 里用 \texttt{stty} 设置波特率后把文件重定向到串口设备即可：
+
+\begin{lstlisting}[language=bash,numbers=none]
+stty -F /dev/ttyUSB0 115200
+cat main.hex > /dev/ttyUSB0
+\end{lstlisting}
+
+前提是硬件端的加载器状态机能解析 \texttt{@地址} 行和十六进制数据行，并在加载期间暂停 CPU。这样就把“改代码、重新综合、重新下载”的循环缩短成“改代码、重新编译、串口加载”，迭代速度快很多。
+
+\section*{个人思考}
+\addcontentsline{toc}{section}{个人思考}
+
+这次 lab12 我把重点放在串口鼠标到 GPU 这一条链路上。做完以后最直观的感受是，输入设备本身不复杂，真正难的是让它在完整系统里和别的功能和平共处。FPGA 上的 USB HID 口一次只能接一个设备，键盘和鼠标不能同时插，所以鼠标只能从 PC 经串口送进来。串口本来是给终端字符用的，方向键又正好使用 \texttt{ESC [} 开头的 CSI 序列，于是鼠标包头选了 \texttt{ESC [ M}，硬件必须把后面三个负载字节从键盘通路里吃掉。第一版没有做隔离，命令行里偶尔会冒出奇怪的字符；加上 \texttt{mouse\_swallow} 之后，鼠标报文和终端输入才真正分开。
+
+鼠标寄存器也踩了一个时序上的小坑。软件读走位移后写 \texttt{MOUSE\_ACK} 清待处理位，如果应答和新事件落在同一拍，最早的写法会先把事件标志清掉，再丢掉这一帧位移。后来改成应答和新事件同拍时保留新事件，并且让中断服务程序先把硬件寄存器搬进软件状态再应答，主循环的 \texttt{mouse\_read} 只访问软件副本，快速移动时不再丢数据。这个过程让我意识到，外设寄存器不能当成普通变量，读、写、硬件更新和中断之间的关系都要逐拍想清楚。
+
+GPU 部分印象最深的是定点数和参考模型。矩阵乘、透视除法、深度映射、边函数、透视校正和光照全是整数移位，只看波形很难判断边界像素对不对。我先用 Python 按同样的 Q16.16 规则算了一张兔子，再让 RTL 渲染一帧导出帧缓冲，逐像素比完发现 76800 个像素一个不差，才敢把版本放到板子上。后来加透视校正亮度时，专门写了一个大深度差三角形的用例：屏幕线性插值会得到 18，正确的透视校正结果是 21，这样只要除法写错，testbench 就会失败。以前我判断用例通过就看它跑完打印 \texttt{TEST PASSED}，现在会先问一句，这个用例在错误的实现上会不会失败。
+
+存储和时序的账也必须早算。M2 的 Block RAM 已经接近 132.5/135，WNS 还差 $-0.046$ ns。一开始以为是数据太多，后来发现 32 位逐字节写使能让 Vivado 把帧缓冲展开成了多份副本；把帧缓冲按字节或半字拆成独立存储体、深度按奇偶像素拆分，再把超出 2 的幂深度拆成两段之后，空间才腾出来。拆段时又碰到 \texttt{Synth 8-6849}，同一个 always 块里用条件写和条件读，存储体被推断成了分布式 RAM，LUT 一下涨到九万多；改成每个存储体独立写、读口无条件寄存再选通，Block RAM 才回到预算内。为了让 100MHz 收敛，我把深度计算、深度测试、亮色、雾混合和属性梯度拆成一拍一拍，最终 WNS 才变成 $+0.172$ ns。这个余量很小，但足以说明固定管线里每一条乘加路径都要认真安排。
+
+双缓冲是另一个必须想完整的点。单缓冲时渲染和扫描抢同一页，画面会有撕裂；改成前后两页后，\texttt{PRESENT} 要在下一个场同步上升沿交换页面，而且要等交换完成才放行后面的 \texttt{FENCE}，否则下一帧命令可能写到正在显示的前台页。查看器里一开始又额外等了一次场同步，结果帧率不对；去掉重复等待、让 \texttt{PRESENT} 自己锁定帧边界后，帧率自然稳定在 60fps。上板看到兔子在鼠标拖动下连续旋转、纹理接缝消失、耳朵越界也能正确裁剪，才觉得这条从串口字节到像素的链路真正闭合了。
+
+如果继续做，我最想先补验证，把串口鼠标、GPU 命令队列和 VGA 扫描放进同一个全系统 testbench，并让 testbench 对已知错误实现给出失败结果，保证每条用例都真的在检查问题。
+
+\setcounter{section}{0}
+\renewcommand{\thesection}{附录\arabic{section}}
+\renewcommand{\thesubsection}{\arabic{section}.\arabic{subsection}}
+
+\section{其他系统功能}
+
+本附录记录与“串口鼠标 → GPU”主线距离较远、但同属 lab12 系统的功能和验证。正文已经描述了串口鼠标输入、GPU 命令队列、固定三维管线和双缓冲显示，这里补充 CPU 扩展、终端、2D 图形、音频、游戏、加载器、完整构建文件和其余仿真结果。
+
+\subsection{系统结构、内存映射与外设类型}
+
+系统由 RV32IM 五段流水线 CPU 和一组内存映射外设组成。CPU 时钟为 25MHz，GPU 渲染时钟为 100MHz，VGA 像素时钟为 25MHz，均从 100MHz 板载时钟分频得到。CPU 使用上升沿读指令和数据存储器、写寄存器堆，下降沿更新 PC、段寄存器和外设寄存器；外设读通路是组合逻辑，由 MEM 级地址直接译码，读数据在下一个下降沿被 WB 级采样。
+
+完整数据地址空间见表~\ref{tab:memmap}。
+
+\begin{longtable}{llp{6.4cm}}
+  \caption{内存映射摘要}\label{tab:memmap}\\
+  \toprule
+  地址 & 大小 & 设备与访问方式 \\
+  \midrule
+  \endfirsthead
+  \toprule
+  地址 & 大小 & 设备与访问方式 \\
+  \midrule
+  \endhead
+  \addr{0x0000\_0000} & 64 KiB & 指令存储器，16K 字，取指只读 \\
+  \addr{0x0010\_0000} & 64 KiB & 数据存储器，16K 字，按 \texttt{memop} 读写字节、半字、整字 \\
+  \addr{0x0020\_0000} & 4 KiB & 字符显存，32 行 × 128 列，按字节写，读回固定为 0 \\
+  \addr{0x0021\_0000} & 4 B & 显示起始行 \texttt{top\_row}，写 \\
+  \addr{0x0021\_0004} & 4 B & 光标 \texttt{\{物理行, 列\}}，写，硬件减去 \texttt{top\_row} 后显示 \\
+  \addr{0x0030\_0000} & 4 B & 键盘数据，低 8 位 ASCII，读不出队 \\
+  \addr{0x0030\_0004} & 4 B & 键盘状态，bit0 有数据，bit1 溢出 \\
+  \addr{0x0030\_0008} & 4 B & 键盘弹出，写任意值出队 \\
+  \addr{0x0030\_0010} & 4 B & 鼠标累计水平位移，有符号 16 位，饱和 \\
+  \addr{0x0030\_0014} & 4 B & 鼠标累计垂直位移，向下为正 \\
+  \addr{0x0030\_0018} & 4 B & 鼠标按键，bit0 左，bit1 右，bit2 中 \\
+  \addr{0x0030\_001C} & 4 B & 鼠标状态，bit0 有待处理事件 \\
+  \addr{0x0030\_0020} & 4 B & 鼠标应答，写任意值清事件和位移，按键保持 \\
+  \addr{0x0040\_0000} & 4 B & 毫秒定时器，读 \\
+  \addr{0x0050\_0000} & 4 B & 拨动开关 \texttt{SW[15:0]}，读 \\
+  \addr{0x0060\_0000} & 4 B & \texttt{LED[14:0]}，写 \\
+  \addr{0x0060\_0004} & 4 B & 数码管调试值，写 \\
+  \addr{0x0070\_0000} & 4 B & 串口数据，写低 8 位发送，读低 8 位为最近收到的原始字节 \\
+  \addr{0x0070\_0004} & 4 B & 串口状态，含键盘 FIFO、发送满、溢出、帧错误和收到过字节标志 \\
+  \addr{0x0070\_0008} & 4 B & 串口控制，含并入键盘使能、清发送 FIFO 和清粘滞标志 \\
+  \addr{0x0080\_0000} & 4 B & 音频控制，含使能、两路门控和音量 \\
+  \addr{0x0080\_0004} & 4 B & 音频通道 0 相位步长 \\
+  \addr{0x0080\_0008} & 4 B & 音频通道 1 相位步长 \\
+  \addr{0x0080\_000C} & 4 B & 音频包络状态，读 \\
+  \addr{0x00A0\_0000} & 4 B & 图形控制，bit0 图形模式，bit1 清屏，bit[15:8] 调色板地址 \\
+  \addr{0x00A0\_0004} & 4 B & 调色板数据，低 12 位 RGB444 \\
+  \addr{0x00A0\_0008} & 4 B & 图形状态，bit0 清屏忙，bit1 场消隐 \\
+  \addr{0x00B0\_0000} & 76800 B & 图形帧缓冲，320×240，每像素一字节，地址 $y\times 320+x$ \\
+  \addr{0x00D0\_0000} & 4 B & 中断挂起，bit0 定时器，bit1 键盘，bit2 鼠标，bit3 串口 \\
+  \addr{0x00D0\_0004} & 4 B & 中断屏蔽，位定义同上，复位为 0 \\
+  \addr{0x00D0\_0008} & 4 B & 中断应答，写 1 清定时器和串口的粘滞位 \\
+  \addr{0x00E0\_0000} & 4 B & GPU 命令字，高 8 位 opcode \\
+  \addr{0x00E0\_0004} & 4 B & GPU 状态 \\
+  \addr{0x00E0\_0008} & 4 B & GPU fence 帧号 \\
+  \addr{0x00E0\_000C} & 4 B & GPU 统计项编号 \\
+  \addr{0x00E0\_0010} & 4 B & GPU 统计值 \\
+  \addr{0x00E0\_0014} & 4 B & GPU 场同步计数 \\
+  \addr{0x00E0\_0018} & 4 B & GPU 上一帧 100MHz 周期数 \\
+  \addr{0x00E0\_001C} & 4 B & GPU 控制，bit0 显示使能 \\
+  \bottomrule
+\end{longtable}
+
+数据地址按高位划分设备，但 \addr{0x0020\_0000} 和 \addr{0x0021\_0000} 的高 12 位相同，因此显存用 \texttt{addr[31:16]} 选中，控制寄存器用整字地址精确比较，避免别名。外设寄存器按由谁更新分为 CPU 只读、CPU 只写、CPU 读写和外设写入四类。CPU 只读寄存器通常由组合逻辑直接返回，CPU 只写寄存器在时钟下降沿锁存，外设写入寄存器如键盘 FIFO 由硬件写口更新。键盘数据寄存器特别把读出队首和出队分开：CPU 没有独立 load 使能，一次访存期间地址会保持多个周期，读操作若直接弹出会把同一按键消费多次，因此读 \addr{0x0030\_0000} 只取数据，写 \addr{0x0030\_0008} 才移动读指针。
+
+\subsection{字符显存、VGA 终端与键盘}
+
+VGA 采用 640×480、60Hz 时序，像素时钟 25MHz。屏幕划分为 30 行、70 列的字符阵列，每字符占 16 行、9 列像素，字符显存定义为 32 行 × 128 列，多出的两行作为环形缓冲。显示时用 $\mathrm{disp\_phys}=(\mathrm{top\_row}+v\_row)\bmod 32$ 把屏幕行换算为物理行；软件滚屏只需把 \texttt{top\_row} 加一，再清空新的最底行，不必搬动整屏内容。每个字符格保存 8 位 ASCII 码，显示时先取 ASCII，再用字符码和字符内行号查 \texttt{vga\_font.txt} 的点阵 ROM，最后按像素列取出一位。光标由硬件绘制，软件写入选定物理行和列，硬件把物理行减去 \texttt{top\_row} 后再与扫描行比较，只在屏幕范围内画一条闪烁的下划线。
+
+PS/2 键盘模块 \texttt{sys\_keyboard.v} 对 PS/2 时钟做三级同步，检测下降沿后采样一帧起始位、8 位数据、奇校验位和停止位，校验通过后写入扫描码 FIFO。\texttt{ps2\_ascii} 把扫描码转换为 ASCII，处理断码前缀 \texttt{F0}、扩展前缀 \texttt{E0} 和左右 Shift 状态。Tab 按扫描码 \texttt{0D} 单独判断，避免与回车 ASCII \texttt{0D} 混淆；方向键、Home、End、Delete 在扩展码分支解析；左右 Ctrl 单独记录按下和释放，按住 Ctrl 时字母键送出 \texttt{0x80} 加字母序号，避免与 Home、End 的控制字节冲突。转换后的字节和串口输入的字节共用同一个 64 项键盘 FIFO。
+
+命令行编辑全部由 C 软件完成，支持插入、Backspace、Delete、左右移动、Home、End、上下历史、Tab 补全和 Ctrl+A、Ctrl+E、Ctrl+U、Ctrl+L、Ctrl+C。输入缓冲长度为 79，超过 70 列自动续行；行尾追加和删除只写一格显存，其余编辑整行重画。软件还提供 \texttt{hello}、\texttt{time}、\texttt{fib}、\texttt{calc}、\texttt{mem}、\texttt{mines}、\texttt{gfx}、\texttt{beep}、\texttt{note}、\texttt{piano}、\texttt{music}、\texttt{vol}、\texttt{irq}、\texttt{mouse}、\texttt{bench}、\texttt{breakout}、\texttt{echo}、\texttt{led}、\texttt{sw}、\texttt{history}、\texttt{clear} 和 \texttt{help} 等命令。
+
+\subsection{串口控制台、硬件加载器与扫雷}
+
+J6 的 FT2232 同时提供 JTAG 下载和一路 USB-UART，参数固定为 115200 8N1，无流控。串口收到的字符经 \texttt{uart\_keymap} 映射后并入键盘 FIFO，因此 \texttt{getchar} 不区分 PS/2 键盘和串口；输出时 \texttt{putch} 同时写字符显存和串口发送 FIFO。串口发送 FIFO 为 4096 字节，软件轮询发送满标志；接收端有一个原始字节寄存器供调试，另有帧错误和收到过字节两个粘滞标志。
+
+硬件加载器一直在原始串口上监听，收到 \texttt{ESC} 后跟 \texttt{L} 即接管系统：拉高 \texttt{cpu\_hold} 复位 CPU，清空键盘和发送 FIFO，回复 \texttt{LOADER}，然后按行处理 \texttt{\#I}、\texttt{\#D}、\texttt{\#C}、\texttt{@} 地址、十六进制字和 \texttt{\#R}。加载器直接在时钟下降沿驱动指令和数据存储器的独立写端口，不经过 CPU 总线。主机脚本 \texttt{tools/serial\_load.py} 把 \texttt{main.hex} 和 \texttt{main\_d.hex} 发给加载器，改 C 代码后只需重新编译并通过串口装载，不用重新综合。
+
+扫雷 \texttt{mines} 是字符终端上的 9×9、10 雷小游戏，借用字符显存和字模显示，不需要新外设。雷区在首次翻开时生成，并排除首翻格及周围 8 格；选雷用可用格表加随机下标替换，随机数用线性同余发生器，固定种子可以复现同一局。翻开空格时用显式栈做 8 邻接洪泛。\texttt{mines s [种子]} 会把棋盘用 ANSI 光标定位镜像到串口，只发送变化的格子和状态行，避免逐格刷新拖慢终端。Python 脚本 \texttt{sw/mines\_ref.py} 是同一算法的参考模型，用来生成 testbench 期望棋盘。
+
+\subsection{2D 图形层与打砖块}
+
+2D 图形层为 320×240、8 位索引色，硬件把每个像素放大成 2×2 显示在 640×480 上；字符层继续工作，字模点亮的像素以白色叠加，因此提示符和状态栏可以压在图形上。帧缓冲每像素一字节，一屏 76800 字节，四像素共用一个 32 位字，软件可用 \texttt{sb}、\texttt{sh}、\texttt{sw} 写入。帧缓冲拆成 4 个 8 位存储体，每个再拆成 16384 字和 2816 字两段，共占 20 个 \texttt{RAMB36E1}。调色板有 256 项、每项 12 位 RGB444，前 16 项为固定色和灰阶，17 号以后为循环彩虹。硬件清屏引擎用 19200 个周期把帧缓冲写零，约 0.77ms，软件写控制寄存器 bit1 启动，并通过状态寄存器 bit0 检查忙状态。
+
+软件 \texttt{gfx.c} 提供像素、直线、矩形、填充圆和五个演示：\texttt{test}、\texttt{plasma}、\texttt{stars}、\texttt{cube}、\texttt{mandel}。演示期间任意键退出，退出后关闭图形模式并清屏回到命令行。
+
+打砖块 \texttt{breakout} 也用 320×240 8 位索引色画面，10×5 块砖、三条命。鼠标水平位移一比一映射到挡板，左右方向键每次移动 6 像素，空格或鼠标左键发球，\texttt{P} 暂停，\texttt{Q}、\texttt{Esc} 或 Ctrl+C 退出。游戏直接等待 VGA 场消隐上升沿作为 60Hz 帧节拍，避免与 16ms 定时器差拍。第一版每帧整屏清屏再重画，屏幕上能看到清屏和砖块逐行刷新；后来改成增量重画，第一帧画好砖块和 HUD，之后每帧只清挡板、球和被打掉砖块占过的矩形，再补画受影响的活砖块，单帧只有几百个 32 位写。\texttt{breakout test} 不开图形、不等按键，运行 200 步确定性物理，检查挡板限幅、三面墙反弹、挡板反弹、砖块消失、掉命重置和速度上界。
+
+\subsection{音频输出}
+
+音频接口只有 \texttt{AUD\_PWM} 和 \texttt{AUD\_SD} 两个信号。\texttt{AUD\_PWM} 必须开漏驱动，代码只输出 0 或高阻，高电平靠板上上拉到模拟 3.3V；\texttt{AUD\_SD} 接 1 打开放大器。100MHz 时钟下 8 位 PWM 计数器自由运行，载波频率为 $100\,\mathrm{MHz}/256=390.6\,\mathrm{kHz}$，低电平占空比取 $1-s/256$，经板上低通滤波后平均电压与样本 $s$ 成正比。
+
+48kHz 采样由 27 位累加器产生，每周期加 48000，达到 $100000000-48000$ 时减去同一个数并产生采样使能，长期平均正好 48kHz。每个采样点两路 32 位相位累加器分别加上相位步长，取高 8 位查 256 点正弦表；输出频率与步长的关系为 $\mathrm{step}=f\cdot 2^{32}/48000$，软件用 $f\times 89478$ 近似，A4 的误差约 5ppm。包络在门控打开时每采样加一，关闭时每采样减一，约 5.3ms 走完全量程，用来消除按键爆音。混音先把每路包络和音量相乘，再把两路增益限制在总和不超 255 后加权平均，无声音时输出中点占空比，音频关闭时 \texttt{AUD\_PWM} 全高阻。
+
+软件 \texttt{sw/audio.c} 提供 \texttt{beep}、\texttt{note}、\texttt{piano}、\texttt{music} 和 \texttt{vol}。复位默认音量 32，约为满量程的八分之一；\texttt{music} 解码 \texttt{音名[}\#\texttt{]八度:毫秒} 格式的曲谱字符串，Ctrl+C 停止。
+
+\subsection{RV32IM、CSR、异常与中断}
+
+升级到 RV32IM 后，\texttt{mul}、\texttt{mulh}、\texttt{mulhsu}、\texttt{mulhu}、\texttt{div}、\texttt{divu}、\texttt{rem} 和 \texttt{remu} 由硬件完成。乘法在 EX 阶段组合完成，映射到 DSP48；除法用恢复余数法每拍处理一位，除零时商为全 1、余数为被除数，$INT\_MIN/-1$ 时商为 $INT\_MIN$、余数为 0，与 RISC-V 规范一致。除法执行 32 拍，期间拉高 \texttt{div\_wait} 阻塞 IF/ID/EX、给 EX/MEM 插气泡。
+
+CPU 实现机器模式 CSR：\texttt{mstatus}、\texttt{misa}、\texttt{mie}、\texttt{mtvec}、\texttt{mscratch}、\texttt{mepc}、\texttt{mcause}、\texttt{mtval} 和 \texttt{mip}。CSR 指令在 EX 阶段读旧值、算新值，写发生在时钟下降沿；写 CSR 的指令让 ID 停一拍，保证紧随其后的 CSR 读能看到新值。同步异常在 EX 阶段判定，包括非法指令、\texttt{ecall}、\texttt{ebreak} 和非对齐访存；异常时保存 \texttt{mepc}、\texttt{mcause}、\texttt{mtval}，保存并清除 MIE，冲刷流水线后跳到 \texttt{mtvec}。外部中断在 ID 阶段接收，条件是 \texttt{irq\_ext}、\texttt{mstatus.MIE} 和 \texttt{mie.MEIE} 同时有效，且流水线没有阻塞、EX 没有未解决的跳转；中断入口的 \texttt{mepc} 指向尚未执行的指令，返回时不能加 4。
+
+中断控制器在 \texttt{sys\_bus.v}，有 PEND、MASK 和 ACK 三个寄存器。定时器每 1ms 置 PEND bit0，键盘 FIFO 非空为 bit1 电平，鼠标待处理为 bit2 电平，串口收到字节为 bit3 粘滞；\texttt{irq\_ext} 为 PEND 与 MASK 按位与的或。软件 \texttt{sw/irq.c} 用汇编陷阱入口保存通用寄存器，调用 C 的 \texttt{trap\_c}，返回前恢复寄存器并执行 \texttt{mret}。中断服务程序累加毫秒计数、把硬件键盘 FIFO 搬进软件环形缓冲、收集鼠标位移和按键；\texttt{getchar} 先取软件缓冲，缓冲空时才查硬件 FIFO，避免同一字符被读两次。
+
+\subsection{完整构建文件与验证矩阵}
+
+完整上板工程需要的文件如下：
+
+\begin{itemize}
+  \item RTL：\texttt{sys\_top.v}、\texttt{rv32ip.v}、\texttt{sys\_bus.v}、\texttt{sys\_video.v}、\texttt{sys\_gpu.v}、\texttt{sys\_keyboard.v}、\texttt{sys\_serial.v}、\texttt{sys\_audio.v}。
+  \item 数据：\texttt{main.hex}、\texttt{main\_d.hex}、\texttt{vga\_font.txt}、\texttt{sine256.hex}、\texttt{bunny\_vtx.hex}、\texttt{bunny\_tri.hex}、\texttt{tex\_atlas.hex}。
+  \item 约束：\texttt{sys\_top.xdc}。
+  \item 上板目录：\path{D:/Code/vivado/lab12/lab12.xpr}，工程源码副本在 \path{lab12.srcs/sources_1/new/}，约束副本在 \path{lab12.srcs/constrs_1/new/}。也可使用独立批处理脚本 \path{tools/board_build.tcl}，把源码目录作为参数，输出到仓库外的独立目录，避免和打开的 GUI 工程抢锁。
+\end{itemize}
+
+全部 testbench 共十六个，除正文表~\ref{tab:tb-main} 中的十个外，其余六个的覆盖内容如下：
+
+\begin{table}[htbp]
+  \centering
+  \caption{其余 testbench 和全系统覆盖}
+  \label{tab:tb-other}
+  \small
+  \begin{tabular}{llp{7.7cm}}
+    \toprule
+    文件 & 层次 & 主要用例 \\
+    \midrule
+    \texttt{loader\_tb.v} & 模块级 & \texttt{ESC L} 进入、banner、\texttt{\#I/\#D/\#C/@/字/\#R}、重复地址覆盖和清零写次数 \\
+    \texttt{rv32im\_tb.v} & CPU 级 & 37 个乘除法结果，含负数、除零和 $INT\_MIN/-1$ \\
+    \texttt{csr\_tb.v} & CPU 级 & CSR 读写与冒险、\texttt{ecall}/\texttt{ebreak}、非法指令、非对齐访存和外部中断入口 \\
+    \texttt{gfx\_tb.v} & 外设级 & 调色板读写、帧缓冲字节/半字/字写、清屏周期数、2 倍放大和字符叠加 \\
+    \texttt{audio\_tb.v} & 外设级 & 48kHz 采样数、A4 音高、包络、PWM 载波与中点占空比、高阻静音 \\
+    \texttt{mines\_serial\_tb.v} & 全系统 & 串口发 \texttt{mines s 7}，检查 ANSI 棋盘、状态行和退出 \\
+    \texttt{sys\_uart\_tb.v} & 系统级 & 串口终端输出、加载一段小程序、imem/dmem 内容和启动后的 PC \\
+    \texttt{sys\_top\_tb.v} & 全系统 & 装入真实 C 程序，PS/2 时序输入命令，比对显存，覆盖终端、扫雷、\texttt{gfx test} 和音频命令 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+其余仿真结果如下：
+
+\begin{itemize}
+  \item \texttt{loader\_tb}、\texttt{rv32im\_tb}、\texttt{csr\_tb}、\texttt{gfx\_tb} 和 \texttt{audio\_tb} 均输出 \texttt{TEST PASSED}。\texttt{rv32im\_tb} 的 37 个结果全部匹配；\texttt{csr\_tb} 确认中断入口的 \texttt{mepc}、\texttt{mstatus.MIE} 和 \texttt{MPIE} 正确；\texttt{audio\_tb} 测得 2ms 内 96 个采样、A4 平均周期落在 440Hz 的 $\pm0.2\%$ 以内、包络升降约 5.3ms、PWM 载波周期 2560ns。
+  \item \texttt{sys\_top\_tb} 装入真实 C 程序后逐项比对显存，覆盖 \texttt{hello}、\texttt{fib}、Shift 输入、退格、方向键编辑、Tab 补全、上下历史、滚屏、光标换算、Ctrl 组合键、\texttt{calc}、\texttt{mem}、扫雷、\texttt{gfx test}、\texttt{vol}、\texttt{note} 命令。上电屏幕显示 \texttt{RV32I System lab12} 和提示符，滚屏后光标物理行为 30、硬件换算出的屏幕行仍为 29。
+  \item \texttt{mines\_serial\_tb} 的串口镜像在约 120ms 内发出 1065 字节，包含标题、81 个格子和状态行，发 \texttt{q} 后提示符回到第 0 行。
+  \item 其余系统功能也做过上板检查。串口终端与 VGA 显示一致；硬件加载器在 COM6 上装载约 6224 个指令字和 325 个数据字，用时约 5 秒；\texttt{gfx test}、\texttt{gfx plasma}、\texttt{gfx stars}、\texttt{gfx cube}、\texttt{gfx mandel} 正常；扫雷可完整游玩；\texttt{breakout} 中鼠标、方向键、发球和退出正常。音频硬件和仿真已完成，耳机试听项目保留为后续检查。
+\end{itemize}
+
+\placeholderfig{}{字符终端与 2D 图形演示截图}{fig:appendix-gfx}
+
+\section{GPU 渲染数学公式}
+
+本附录给出正文 GPU 管线对应的数学模型和定点实现约定。硬件内部使用 Q16.16 矩阵、Q8.8 光方向和纹理坐标、8 位深度和 RGB565 颜色，所有除法都通过逐位整数除法器完成，最后写回帧缓冲时截断为 RGB444。
+
+\subsection{坐标变换与透视投影}
+
+设模型顶点为 $\mathbf{p}=(x,y,z,1)^T$，矩阵按行主序存放为 $4\times 4$ Q16.16 矩阵 $M$。GPU 在矩阵模式下计算裁剪坐标
+
+\begin{equation}
+\begin{pmatrix} X \\ Y \\ Z \\ W \end{pmatrix}
+= M \begin{pmatrix} x \\ y \\ z \\ 1 \end{pmatrix},
+\label{eq:clip}
+\end{equation}
+
+矩阵元的定点格式为 Q16.16，即整数表示值除以 $2^{16}$。四个 32×18 乘法器并行计算四行，每个乘法结果先累加到 54 位，再在写成 32 位裁剪坐标前饱和到有符号 32 位范围。
+
+软件查看器把模型缩放矩阵 $S$、绕 $y$ 轴旋转矩阵 $R_y(\theta)$、绕 $x$ 轴旋转矩阵 $R_x(\phi)$、相机平移矩阵 $V$ 和投影矩阵 $P$ 依次相乘。当前场景参数为
+
+\begin{equation}
+s=\frac{66}{65536}\approx 0.001007,\qquad d=1.6,\qquad
+P=\begin{pmatrix}
+2 & 0 & 0 & 0\\
+0 & 8/3 & 0 & 0\\
+0 & 0 & 0 & 0\\
+0 & 0 & 1 & 0
+\end{pmatrix},
+\qquad
+V=\begin{pmatrix}
+1 & 0 & 0 & 0\\
+0 & 1 & 0 & 0\\
+0 & 0 & 1 & d\\
+0 & 0 & 0 & 1
+\end{pmatrix}.
+\label{eq:matrices}
+\end{equation}
+
+其中 $s$ 是模型缩放，$d$ 是相机到模型原点的距离，$P$ 产生 $X=2x$、$Y=(8/3)y$、$W=z+d$ 的效果。最终 MVP 矩阵由 $P\cdot V\cdot S\cdot R_x(\phi)\cdot R_y(\theta)$ 计算，所有矩阵乘法在软件内以 Q16.16 定点完成，每次乘加的 64 位结果右移 16 位后写回 32 位。
+
+\subsection{近平面裁剪}
+
+GPU 只对近平面做几何裁剪，条件为
+
+\begin{equation}
+W \ge W_{\mathrm{near}},\qquad W_{\mathrm{near}}=4096=2^{12},
+\label{eq:near}
+\end{equation}
+
+其中 $W$ 是 Q16.16 裁剪坐标，$4096$ 对应实际深度 $4096/65536=1/16$。左右、上下和远平面不做几何裁剪，屏幕坐标钳位与包围盒裁剪在投影和三角形 setup 阶段完成。
+
+设一条边从顶点 $A$ 指向顶点 $B$，$A$ 在近平面内、$B$ 在近平面外，则交点参数为
+
+\begin{equation}
+t=\frac{W_A-W_{\mathrm{near}}}{W_A-W_B},
+\qquad
+P(t)=P_A+t(P_B-P_A).
+\label{eq:clip-interp}
+\end{equation}
+
+硬件用 48 位无符号除法器计算 $t$ 的 Q16.16 值，再对 $X,Y,Z,W$、纹理坐标 $u,v$ 和亮度 $B$ 逐分量做
+
+\begin{equation}
+P_i=\operatorname{sat}_{32}\left(P_{A,i}+\frac{t\,(P_{B,i}-P_{A,i})}{2^{16}}\right)
+\label{eq:clip-comp}
+\end{equation}
+
+的线性插值。这里纹理坐标和亮度是有界属性，插值后分别饱和到 17 位和 16 位范围。裁剪结果可能形成三角形或四边形；四边形按顶点顺序 $(0,1,2)$ 和 $(0,2,3)$ 拆成两个三角形。
+
+\subsection{透视除法、屏幕映射与深度}
+
+对裁剪后的顶点，投影模式先判断 $W>0$，然后计算 Q16.16 定点倒数
+
+\begin{equation}
+R=\left\lfloor\frac{2^{32}}{W}\right\rfloor ,
+\label{eq:invw}
+\end{equation}
+
+其中 $W$ 是 Q16.16 整数。屏幕坐标由
+
+\begin{equation}
+x_s=160+\frac{X}{W}\cdot 160,\qquad
+y_s=120-\frac{Y}{W}\cdot 120
+\label{eq:screen}
+\end{equation}
+
+得到。硬件实际计算 $n_x=(X R)/2^{16}$ 和 $n_y=(Y R)/2^{16}$，再分别乘以 160 和 120、右移 16 位后加上屏幕中心，并把结果饱和到 18 位有符号范围。这样屏幕外顶点仍保留负坐标或超过 319/239 的坐标，供随后的包围盒裁剪使用。
+
+定义 $1/w$ 的 Q8.8 近似
+
+\begin{equation}
+\mathrm{invw}=\min\left(\left\lfloor \frac{2^{24}}{W}\right\rfloor,65535\right),
+\label{eq:invw88}
+\end{equation}
+
+它表示实际倒深度 $1/w$ 的 256 倍。8 位深度由
+
+\begin{equation}
+z=\operatorname{clamp}\left(
+\left\lfloor \frac{784\cdot \mathrm{invw}}{256}\right\rfloor-391,\;0,\;255
+\right)
+\label{eq:depth}
+\end{equation}
+
+计算。深度 0 表示最远，255 表示最近。软件发送的 \texttt{DEPTH} 命令给出通用形式
+
+\begin{equation}
+z=\operatorname{clamp}\left(
+\left\lfloor \frac{\mathrm{scale}\cdot \mathrm{invw}}{256}\right\rfloor+\mathrm{bias},\;0,\;255
+\right),
+\label{eq:depth-general}
+\end{equation}
+
+当前查看器取 $\mathrm{scale}=784$、$\mathrm{bias}=-391$，使相机附近到远处落在 1 到 255 的区间内。
+
+\subsection{三角形面积、背面剔除与边函数}
+
+三角形在屏幕空间的三个顶点为 $(x_0,y_0)$、$(x_1,y_1)$、$(x_2,y_2)$，有向面积为
+
+\begin{equation}
+A=(x_1-x_0)(y_2-y_0)-(y_1-y_0)(x_2-x_0).
+\label{eq:area}
+\end{equation}
+
+该面积的正负由屏幕坐标的绕向决定，硬件约定 $A>0$ 为正面。开启背面剔除时，$A\le 0$ 的三角形直接跳过；不做背面剔除的屏幕空间三角形在 $A<0$ 时交换后两个顶点，使后续边函数统一按 $A>0$ 的方向判断。
+
+对每条边定义边函数
+
+\begin{equation}
+E_i(x,y)=(x-x_j)(y_k-y_j)-(y-y_j)(x_k-x_j),
+\qquad \{i,j,k\}=\{0,1,2\},
+\label{eq:edge}
+\end{equation}
+
+三角形内部的像素满足 $E_0(x,y)\le 0$、$E_1(x,y)\le 0$、$E_2(x,y)\le 0$。硬件在包围盒左上角 $(x_{\min},y_{\min})$ 计算三个边函数的初值，向右移动时使用
+
+\begin{equation}
+E_i(x+1,y)=E_i(x,y)+a_i,\qquad a_i=y_k-y_j,
+\label{eq:edge-x}
+\end{equation}
+
+换到下一行并回到行首时使用
+
+\begin{equation}
+E_i(x_{\min},y+1)=E_i(x,y)-b_i,\qquad b_i=x_k-x_j.
+\label{eq:edge-y}
+\end{equation}
+
+由于 $a_i$ 和 $b_i$ 在三角形 setup 阶段已经算出，逐像素边界测试只有加法。
+
+\subsection{屏幕空间属性插值与透视校正}
+
+设顶点属性 $a_0$、$a_1$、$a_2$ 在屏幕上需要线性插值。由重心坐标关系，属性平面对 $x$ 和 $y$ 的梯度为
+
+\begin{equation}
+\frac{\partial a}{\partial x}
+=\frac{(a_1-a_0)(y_2-y_0)-(a_2-a_0)(y_1-y_0)}{A},
+\label{eq:grad-x}
+\end{equation}
+
+\begin{equation}
+\frac{\partial a}{\partial y}
+=\frac{(a_2-a_0)(x_1-x_0)-(a_1-a_0)(x_2-x_0)}{A}.
+\label{eq:grad-y}
+\end{equation}
+
+硬件用两个 56 位除法器并行求 $\partial a/\partial x$ 和 $\partial a/\partial y$。包围盒左上角的属性初值为
+
+\begin{equation}
+a(x_{\min},y_{\min})
+=a_0+\frac{\partial a}{\partial x}(x_{\min}-x_0)
+    +\frac{\partial a}{\partial y}(y_{\min}-y_0),
+\label{eq:attr-init}
+\end{equation}
+
+光栅循环中每向右一个像素加一次 $\partial a/\partial x$，每向下一行加一次 $\partial a/\partial y$。
+
+直接对纹理坐标做屏幕线性插值不能得到正确的透视效果。GPU 对每个投影后的顶点保存四个量：
+
+\begin{equation}
+D=\frac{1024}{w},\qquad
+N_u=uD,\qquad
+N_v=vD,\qquad
+N_B=4BD,
+\label{eq:persp-attrs}
+\end{equation}
+
+其中 $u,v$ 是 Q8.8 纹理坐标，$B\in[0,32]$ 是顶点亮度。硬件当前实现中 $D=4\cdot\mathrm{invw}$，$N_u$ 和 $N_v$ 由 $uD$ 右移 8 位得到，$N_B$ 由 $1024B\cdot D$ 右移 8 位得到。四个量在屏幕空间分别用式~\eqref{eq:grad-x} 和式~\eqref{eq:grad-y} 插值，随后在每个通过深度测试的像素处做三次并行除法：
+
+\begin{equation}
+u_{\mathrm{pix}}=\frac{N_u}{D},\qquad
+v_{\mathrm{pix}}=\frac{N_v}{D},\qquad
+B_{\mathrm{pix}}=\frac{N_B}{4D}.
+\label{eq:persp-div}
+\end{equation}
+
+因为 $D$ 正比于 $1/w$，式~\eqref{eq:persp-div} 等价于
+
+\begin{equation}
+\frac{u/w}{1/w},\qquad \frac{v/w}{1/w},\qquad \frac{B/w}{1/w},
+\label{eq:persp-real}
+\end{equation}
+
+即每个像素恢复出透视正确的纹理坐标和亮度。纹理采样使用 $u_{\mathrm{pix}}$、$v_{\mathrm{pix}}$ 的整数部分作为最近邻纹素坐标；亮度除法结果四舍五入后限制在 0 到 32，并乘以 $1/32$ 缩放纹理或基色。
+
+深度测试在片元处理前进行。记当前像素深度为 $z_{\mathrm{new}}$，深度缓冲旧值为 $z_{\mathrm{old}}$，当且仅当
+
+\begin{equation}
+z_{\mathrm{new}}>z_{\mathrm{old}}
+\label{eq:ztest}
+\end{equation}
+
+时像素通过测试并写回颜色和深度。由于 $z$ 随 $1/w$ 增大而增大，这个比较等价于“新像素比旧像素更近”。清屏命令把深度缓冲写零，因此深度为 0 的最远像素不会覆盖清屏后的空白区域。
+
+\subsection{顶点光照}
+
+顶点法线 $\mathbf{n}=(n_x,n_y,n_z)$ 由相邻面法线累加并归一化，存入 8 位有符号分量，长度约为 127。软件把世界空间光方向 $\mathbf{l}_w$ 用模型旋转矩阵的逆转置变换到物体空间，得到 Q8.8 分量 $\mathbf{l}$。硬件在取顶点时计算
+
+\begin{equation}
+d=\max\left(n_xl_x+n_yl_y+n_zl_z,\;0\right),
+\qquad
+B=\operatorname{clamp}\left(\mathrm{ambient}+\left\lfloor \frac{d}{2^{10}}\right\rfloor,\;0,\;32\right),
+\label{eq:light}
+\end{equation}
+
+其中 $\mathrm{ambient}$ 是 6 位环境光，取 4 时约为 $4/32$ 的基色亮度。这里除以 $2^{10}$ 来自法线 8 位和光方向 Q8.8 的定点缩放：法线长度 127 与光方向单位长度 256 的乘积约为 $127\cdot 256/1024\approx 31.75$，正好映射到 0 到 32 的亮度区间。顶点法线为零时使用三角形描述中的面法线，平面光照和回归测试因而仍可使用同一套光照通路。
+
+亮度作用到颜色上时，每个 RGB565 通道乘以 $B$ 后右移 5 位：
+
+\begin{equation}
+C'=\left\lfloor \frac{B}{32}C\right\rfloor .
+\label{eq:lit-color}
+\end{equation}
+
+纹理图集为 RGB332，硬件把 3 位红、3 位绿和 2 位蓝分别扩展到 RGB565 的 5、6、5 位，再与亮度相乘；未开启纹理时直接使用命令中的 RGB565 基色。
+
+\subsection{线性雾与颜色输出}
+
+雾只依赖像素的 8 位深度 $z$。设 \texttt{FOG} 命令给出 near 和 far 两个深度阈值，且 $\mathrm{near}>\mathrm{far}$，雾量为
+
+\begin{equation}
+f=\operatorname{clamp}\left(
+\left\lfloor \frac{32\cdot(\mathrm{near}-z)}{\mathrm{near}-\mathrm{far}}\right\rfloor,\;0,\;32
+\right).
+\label{eq:fog}
+\end{equation}
+
+当 $z\ge \mathrm{near}$ 时 $f=0$，不雾化；当 $z\le \mathrm{far}$ 时 $f=32$，完全变成雾颜色。硬件在接收 \texttt{FOG} 参数时用除法器预先计算斜率
+
+\begin{equation}
+\mathrm{slope}=\left\lfloor\frac{8192}{\mathrm{near}-\mathrm{far}}\right\rfloor ,
+\label{eq:fog-slope}
+\end{equation}
+
+像素阶段计算 $\mathrm{diff}=\max(\mathrm{near}-z,0)$，再取 $f=\min(\lfloor \mathrm{diff}\cdot \mathrm{slope}/256\rfloor,32)$。雾混合按 6 位权重 $f/32$ 对每个 RGB565 通道做
+
+\begin{equation}
+C_{\mathrm{out}}
+=\left\lfloor\frac{(32-f)C+fC_{\mathrm{fog}}}{32}\right\rfloor .
+\label{eq:fog-blend}
+\end{equation}
+
+最终 RGB565 颜色写到后台帧缓冲时，每个通道取高 4 位截成 RGB444：
+
+\begin{equation}
+R_4=C_{\mathrm{out}}[15{:}12],\qquad
+G_4=C_{\mathrm{out}}[10{:}7],\qquad
+B_4=C_{\mathrm{out}}[4{:}1].
+\label{eq:rgb444}
+\end{equation}
+
+这样 GPU 内部仍按 RGB565 计算抗饱和和混合，显示端使用与 VGA DAC 一致的 12 位颜色。扫描输出从当前前台页按 320×240 顺序读取 RGB444 像素，每个像素在行和列方向各复制一次，得到 640×480 的 VGA 输出；字符层字模点亮的像素在这一步以白色覆盖。
+
+\end{document}
